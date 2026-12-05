@@ -7,11 +7,11 @@ import PwaRegistration from '@/components/pwa-registration'
 import { ConfirmProvider } from '@/components/confirm-dialog'
 
 export const metadata: Metadata = {
-  title: 'Sangha.POS · Convenience & F&B',
+  title: 'SangHai Overnight POS · Convenience & F&B',
   description: 'Hệ thống quản lý bán hàng cho cửa hàng tiện lợi và F&B.',
-  applicationName:'Sanghai Overnight POS',
+  applicationName:'SangHai Overnight POS',
   manifest:'/manifest.webmanifest',
-  appleWebApp:{capable:true,statusBarStyle:'default',title:'Sanghai POS'},
+  appleWebApp:{capable:true,statusBarStyle:'default',title:'SangHai Overnight POS'},
   formatDetection:{telephone:false},
   other:{'apple-mobile-web-app-capable':'yes'},
   icons: {

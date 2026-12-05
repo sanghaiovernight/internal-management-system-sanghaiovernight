@@ -45,5 +45,5 @@ export function useOrders() {
     }
   })
   const remember = (order: ReceiptOrder) => mutate((current) => [order,...(current ?? []).filter((row)=>row.id!==order.id)],{revalidate:false})
-  return { orders: data ?? [], error, isLoading, remember }
+  return { orders: data ?? [], error, isLoading, remember, retry: () => mutate() }
 }

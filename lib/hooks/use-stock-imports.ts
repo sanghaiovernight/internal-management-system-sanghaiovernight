@@ -22,5 +22,5 @@ export function useStockImports() {
     await mutate((current) => [receipt, ...(current ?? cached).filter((item) => item.id !== receipt.id)], { revalidate: false })
   }
   const forget = async (id: string) => { await mutate((current) => (current ?? cached).map((row) => row.id===id?{...row,voided_at:new Date().toISOString()}:row), { revalidate: false }) }
-  return { allImports:data??cached, imports: (data ?? cached).filter((row) => !row.voided_at), error, isLoading, usingCache: !data && cached.length > 0, remember, forget }
+  return { allImports:data??cached, imports: (data ?? cached).filter((row) => !row.voided_at), error, isLoading, usingCache: !data && cached.length > 0, remember, forget, retry: () => mutate() }
 }

@@ -9,5 +9,5 @@ export function useStockChecks(){
   return (data??[]) as StocktakeSheet[]
  },{refreshInterval:30000})
  const remember=(sheet:StocktakeSheet)=>mutate((current)=>[sheet,...(current??[]).filter((row)=>row.id!==sheet.id)],{revalidate:false})
- return {checks:data??[],error,isLoading,remember}
+ return {checks:data??[],error,isLoading,remember,retry:()=>mutate()}
 }

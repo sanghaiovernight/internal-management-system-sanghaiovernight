@@ -1,6 +1,6 @@
 'use client'
 
-import { useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Check, Minus, Pencil, Plus, Search, Trash2, X } from 'lucide-react'
 import { getSupabaseClient } from '@/lib/supabase/client'
 import { matchesProduct, receiptCost, movingAverageCost, isLowStock, isRetail, isIngredient } from '@/lib/catalog'
@@ -19,18 +19,19 @@ import {productImageSource} from '@/lib/product-images'
 import StockImportHistory from './stock-import-history'
 import { useStockImports, type StockImport } from '@/lib/hooks/use-stock-imports'
 
-type Props = { products: Product[]; onChange: (products: Product[]) => void; categories: string[]; onCreateCategory: (name: string) => Promise<string>; onReceived: () => void; onDeleteCategory: (name: string) => Promise<void> }
+type Props = { products: Product[]; onChange: (products: Product[]) => void; categories: string[]; onCreateCategory: (name: string) => Promise<string>; onReceived: () => void; onDeleteCategory: (name: string) => Promise<void>; requestedTab?: { tab: 'stock' | 'receiving' | 'audit'; seq: number } | null }
 const money = (value: number) => `${value.toLocaleString('vi-VN', { maximumFractionDigits: 2 })}đ`
 const inputClass = 'min-w-0 w-full rounded-lg border border-line bg-transparent px-3 py-2 text-sm'
 const panelClass = 'min-w-0 rounded-2xl border border-line bg-surface p-4 shadow-sm '
 const describeError = (error: unknown) => error instanceof Error ? error.message : (error as { message?: string })?.message ?? 'Không thể lưu dữ liệu. Vui lòng thử lại.'
 
-export default function InventoryManager({ products, onChange, categories, onCreateCategory, onDeleteCategory, onReceived }: Props) {
+export default function InventoryManager({ products, onChange, categories, onCreateCategory, onDeleteCategory, onReceived, requestedTab }: Props) {
   const confirm = useConfirm()
   const db = getSupabaseClient()
   const history = useStockImports()
   const checks = useStockChecks()
-  const [tab, setTab] = useState<'stock' | 'receiving' | 'audit'>('stock')
+  const [tab, setTab] = useState<'stock' | 'receiving' | 'audit'>(requestedTab?.tab ?? 'stock')
+  useEffect(() => { if (requestedTab) { setTab(requestedTab.tab); setFailure(''); setMessage('') } }, [requestedTab])
   const [query, setQuery] = useState('')
   const [category, setCategory] = useState('')
   const [editing, setEditing] = useState<Product | null>(null)
@@ -129,11 +130,11 @@ export default function InventoryManager({ products, onChange, categories, onCre
   }
   return <section className="min-w-0 space-y-5">
     <div className="flex flex-wrap items-center justify-between gap-3"><div><h1 className="text-2xl font-bold">Kho hàng</h1><p className="text-sm text-subtle">Theo dõi số lượng và nhập hàng</p></div><button type="button" onClick={() => openEdit({ id: '', name: '', category: categories[0] ?? '', price: 0, costPrice: 0, stock: 0, barcode: '', accent: '', tag: '', productType: 'retail', is_imported: true })} className="rounded-lg bg-brand px-3 py-2 text-sm font-semibold text-white">Thêm mặt hàng</button></div>
-    <div className="grid gap-3 sm:grid-cols-2"><div className={panelClass}><p className="text-xs text-subtle">Tổng số mặt hàng</p><p className="mt-1 text-2xl font-bold">{products.length} món</p></div><div className={panelClass}><p className="text-xs text-subtle">Mặt hàng sắp hết</p><p className="mt-1 text-2xl font-bold text-danger-ink">{lowStock.length}</p></div></div>
+    <div className="grid gap-3 sm:grid-cols-2"><div className={panelClass}><p className="text-xs text-subtle">Tổng số mặt hàng</p><p className="mt-1 text-2xl font-bold">{products.length} món</p></div><div className={panelClass}><p className="text-xs text-subtle">Mặt hàng sắp hết</p><p className="mt-1 text-2xl font-bold text-danger-ink">{lowStock.length} món</p></div></div>
     <div className="flex flex-wrap gap-1 rounded-xl bg-inset p-1">{([['stock', 'Tồn kho'], ['receiving', 'Nhập hàng'], ['audit', 'Kiểm kho']] as const).map(([key, label]) => <button key={key} type="button" disabled={saving} onClick={() => { setTab(key); setFailure(''); setMessage('') }} className={`rounded-lg px-3 py-2 text-sm font-semibold ${tab === key ? 'bg-surface text-accent-ink shadow-sm' : 'text-subtle'}`}>{label}</button>)}</div>
     {failure && <p role="alert" className="break-words rounded-lg bg-danger-soft p-3 text-sm text-danger-ink">{failure}</p>}
     {message && <p role="status" className="break-words text-sm text-success-ink">{message}</p>}
-    {tab === 'receiving' ? <><Receiving products={products} categories={categories} selected={receiptProduct} setSelected={setReceiptProduct} qty={receiptQty} setQty={setReceiptQty} total={receiptTotal} setTotal={setReceiptTotal} autoExpense={autoExpense} setAutoExpense={setAutoExpense} onSave={receive} saving={saving} onScan={scan} onCamera={() => setCamera(true)} /><StockImportHistory imports={history.imports} loading={history.isLoading} offline={!!history.error || history.usingCache} busy={saving} onDelete={voidImport} /></> : <>
+    {tab === 'receiving' ? <><Receiving products={products} categories={categories} selected={receiptProduct} setSelected={setReceiptProduct} qty={receiptQty} setQty={setReceiptQty} total={receiptTotal} setTotal={setReceiptTotal} autoExpense={autoExpense} setAutoExpense={setAutoExpense} onSave={receive} saving={saving} onScan={scan} onCamera={() => setCamera(true)} /><StockImportHistory imports={history.imports} loading={history.isLoading} offline={!!history.error || history.usingCache} busy={saving} onDelete={voidImport} onRetry={() => void history.retry()} /></> : <>
       <div className={panelClass}><div className="flex min-w-0 flex-wrap gap-2"><div className="relative w-full min-w-0 flex-1"><Search className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 size-4 text-subtle" /><input aria-label="Tìm hàng trong kho" value={query} onChange={(event) => setQuery(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter' && query.trim()) { event.preventDefault(); scan(query.trim()) } }} placeholder="Tên hàng hoặc mã Barcode / QR" className={`${inputClass} pl-10`} /></div><ScanButton onClick={() => setCamera(true)} /></div>
         {tab === 'stock' && <CategoryManager categories={categories} selected={category} onSelect={setCategory} onCreate={onCreateCategory} onDelete={onDeleteCategory} />}</div>
       {tab === 'stock' ? <div className="min-w-0 space-y-3 md:space-y-0 md:overflow-hidden md:rounded-2xl md:border md:border-line md:bg-surface dark:md:bg-surface">

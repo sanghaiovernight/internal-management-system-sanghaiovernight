@@ -36,7 +36,6 @@ export function webhookSecretMatches(candidate: unknown): boolean {
 export type ParsedBankCredit = {
   amount: number
   codes: string[]
-  accountMatched: boolean
   rawText: string
 }
 
@@ -49,12 +48,14 @@ function parseGroupedVnd(digitsWithSeparators: string): number | null {
 
 /**
  * Parses incoming Vietnamese bank balance notifications (especially VCB Digibank OTT alerts)
- * and extracts credited VND amount + SangHai transfer codes (`SHxxxxx`).
+ * and extracts credited VND amount + optional SangHai transfer codes (`SHxxxxx`).
  *
+ * Supports both structured JSON, URL-encoded form bodies, and raw unescaped plain text
+ * (even when notification text contains newlines or quotes from MacroDroid `{notification}`).
  * Rejects outgoing/debit notifications (`-50,000 VND`) so spending from the account
  * never falsely verifies a customer order.
  */
-export function parseBankNotification(input: unknown, expectedAccount = '0339900010'): ParsedBankCredit | null {
+export function parseBankNotification(input: unknown): ParsedBankCredit | null {
   if (!input) return null
 
   let directAmount: number | null = null
@@ -94,7 +95,7 @@ export function parseBankNotification(input: unknown, expectedAccount = '0339900
   const rawText = parts.join(' | ').slice(0, 4000)
   if (!rawText && !directAmount) return null
 
-  // Extract explicit + credit amount first: e.g. "+50,000 VND", "+ 125.000đ", "PS:+35,000VND"
+  // Extract explicit + credit amount first: e.g. "+60,000 VND", "+ 125.000đ", "PS:+35,000VND"
   let amount = directAmount
   if (!amount) {
     const plusMatch = rawText.match(/\+\s*(\d{1,3}(?:[.,]\d{3})+|\d{4,10})\s*(?:VND|VNĐ|Đ|d\b)?/i)
@@ -108,7 +109,6 @@ export function parseBankNotification(input: unknown, expectedAccount = '0339900
     if (/-\s*(\d{1,3}(?:[.,]\d{3})+|\d{4,10})\s*(?:VND|VNĐ|Đ)\b/i.test(rawText)) {
       return null
     }
-    // Fallback for notifications worded as "nhận được 50,000 VND" or "cộng 50.000đ"
     const creditWordMatch = rawText.match(/(?:nhận(?:\s+được)?|cộng|chuyển\s+đến|vào\s+tk|số\s+tiền)[:\s]+(\d{1,3}(?:[.,]\d{3})+|\d{4,10})\s*(?:VND|VNĐ|Đ)?/i)
     if (creditWordMatch) {
       amount = parseGroupedVnd(creditWordMatch[1])
@@ -118,20 +118,13 @@ export function parseBankNotification(input: unknown, expectedAccount = '0339900
   if (!amount || amount <= 0) return null
 
   const normalizedUpper = rawText.toUpperCase()
-  const codeMatches = normalizedUpper.match(/\bSH[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{4,10}\b/g) ?? []
-  const codes = [...new Set(codeMatches)]
-  if (!codes.length) return null
+  // Allow SHxxxxx even if attached to dots/hyphens in bank FT strings (e.g. MBVCB.12345.SHW6DN7.CT)
+  const codeMatches = normalizedUpper.match(/(?:^|[^A-Z0-9])(SH[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{4,10})(?=$|[^A-Z0-9])/g) ?? []
+  const codes = [
+    ...new Set(
+      codeMatches.map((m) => m.replace(/^[^A-Z0-9]+/, '').trim()).filter((c) => isValidPaymentTransferCode(c)),
+    ),
+  ]
 
-  const cleanAccount = expectedAccount.replace(/\D/g, '')
-  // If an account number is mentioned in the alert (e.g., "SD TK 0339900010"), check if it matches or is masked;
-  // never reject solely because the notification omitted the account number, unless another full VCB account is clearly stated.
-  let accountMatched = true
-  if (cleanAccount) {
-    const tkMatch = rawText.match(/\bTK\s*(\d{8,16})\b/i)
-    if (tkMatch && tkMatch[1] !== cleanAccount) {
-      accountMatched = false
-    }
-  }
-
-  return { amount, codes, accountMatched, rawText }
+  return { amount, codes, rawText }
 }

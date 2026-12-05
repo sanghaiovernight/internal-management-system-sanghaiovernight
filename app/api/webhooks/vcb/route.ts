@@ -13,16 +13,31 @@ import {
 export const runtime = 'nodejs'
 
 const NO_STORE = { 'Cache-Control': 'no-store' }
+const PRODUCTION_WEBHOOK_ORIGIN = 'https://internal-management-system-sanghaio.vercel.app'
 
-type VerifiedRecord = { code: string; amount: number; receivedAt: string; rawText: string }
-const recentVerified = new Map<string, VerifiedRecord>()
+type VerifiedRecord = { id: string; code: string; amount: number; receivedAt: string; rawText: string }
+const recentCredits: VerifiedRecord[] = []
+let lastWebhookDebug: { receivedAt: string; rawPreview: string; matched: boolean; amount: number | null; codes: string[] } | null = null
 
-function rememberVerified(record: VerifiedRecord) {
-  const cutoff = Date.now() - 30 * 60 * 1000
-  for (const [key, item] of recentVerified.entries()) {
-    if (Date.parse(item.receivedAt) < cutoff) recentVerified.delete(key)
+function resolveWebhookOrigin(request: NextRequest): string {
+  const configured = process.env.POS_PUBLIC_WEBHOOK_ORIGIN?.trim()
+  if (configured) return configured.replace(/\/+$/, '')
+  const origin = publicRequestOrigin(request)
+  // Vercel preview URLs (`*-<hash>.vercel.app` or `*-sanghaiovernight-*.vercel.app`) are behind
+  // Vercel SSO Protection and return 401 to external Android phones! Always prefer production alias.
+  if (/\.vercel\.app$/i.test(new URL(origin).hostname) && origin !== PRODUCTION_WEBHOOK_ORIGIN) {
+    return PRODUCTION_WEBHOOK_ORIGIN
   }
-  recentVerified.set(record.code, record)
+  return origin
+}
+
+function rememberCredit(record: VerifiedRecord) {
+  const cutoff = Date.now() - 30 * 60 * 1000
+  while (recentCredits.length > 0 && Date.parse(recentCredits[0].receivedAt) < cutoff) {
+    recentCredits.shift()
+  }
+  recentCredits.push(record)
+  if (recentCredits.length > 100) recentCredits.shift()
 }
 
 async function broadcastAndPersistPayment(record: VerifiedRecord) {
@@ -46,7 +61,7 @@ async function broadcastAndPersistPayment(record: VerifiedRecord) {
             await channel.send({
               type: 'broadcast',
               event: 'vcb-credit',
-              payload: { code: record.code, amount: record.amount, receivedAt: record.receivedAt },
+              payload: { id: record.id, code: record.code, amount: record.amount, receivedAt: record.receivedAt },
             })
           } catch {}
           clearTimeout(timeout)
@@ -61,23 +76,23 @@ async function broadcastAndPersistPayment(record: VerifiedRecord) {
     })
   } catch {}
 
-  // 2. Also persist into optional `pos_payment_signals` table if present (cross-instance serverless fallback)
-  try {
-    await (supabase as any).from('pos_payment_signals').upsert({
-      transfer_code: record.code,
-      amount: record.amount,
-      raw_text: record.rawText.slice(0, 500),
-      received_at: record.receivedAt,
-    })
-  } catch {}
+  // 2. Also persist into optional `pos_payment_signals` table if present
+  if (record.code) {
+    try {
+      await (supabase as any).from('pos_payment_signals').upsert({
+        transfer_code: record.code,
+        amount: record.amount,
+        raw_text: record.rawText.slice(0, 500),
+        received_at: record.receivedAt,
+      })
+    } catch {}
+  }
 }
 
 /**
  * GET /api/webhooks/vcb
- * - With `?check=SHxxxxx` (authenticated POS session): returns whether that transfer code was paid,
- *   plus a freshly generated code when `?newCode=1`.
- * - With `?setup=1` (authenticated POS session): returns the ready-to-copy Android webhook URL & secret
- *   for MacroDroid / Notification Forwarder.
+ * - `?setup=1`: returns the public production Android webhook URL (never a SSO-blocked preview URL) + last webhook diagnostic.
+ * - `?check=SHxxxxx&amount=60000&since=<ms>`: checks if a matching transfer arrived.
  */
 export async function GET(request: NextRequest) {
   const authenticated = validSession(request.cookies.get(SESSION_COOKIE)?.value)
@@ -87,23 +102,39 @@ export async function GET(request: NextRequest) {
 
   const search = request.nextUrl.searchParams
   if (search.get('setup') === '1') {
-    const origin = publicRequestOrigin(request)
+    const origin = resolveWebhookOrigin(request)
     const secret = getBankWebhookSecret()
     const webhookUrl = `${origin}/api/webhooks/vcb?key=${encodeURIComponent(secret)}`
-    return NextResponse.json({ ok: true, webhookUrl, secret, newCode: createPaymentTransferCode() }, { headers: NO_STORE })
+    return NextResponse.json(
+      { ok: true, webhookUrl, secret, newCode: createPaymentTransferCode(), lastWebhook: lastWebhookDebug },
+      { headers: NO_STORE },
+    )
   }
 
   const checkCode = search.get('check')?.trim().toUpperCase() || ''
+  const expectedAmount = Number(search.get('amount') ?? 0)
+  const sinceMs = Number(search.get('since') ?? 0)
+
   if (!isValidPaymentTransferCode(checkCode)) {
     return NextResponse.json({ ok: true, newCode: createPaymentTransferCode() }, { headers: NO_STORE })
   }
 
-  const mem = recentVerified.get(checkCode)
-  if (mem) {
-    return NextResponse.json({ ok: true, verified: true, payment: { code: mem.code, amount: mem.amount, receivedAt: mem.receivedAt } }, { headers: NO_STORE })
+  // Match either exact transfer code OR exact amount received after this modal opened (when customer cleared transfer note)
+  const matchedMem = [...recentCredits].reverse().find((item) => {
+    if (item.code && item.code === checkCode) return true
+    if (!item.code && expectedAmount > 0 && item.amount === expectedAmount && sinceMs > 0 && Date.parse(item.receivedAt) >= sinceMs - 5000) {
+      return true
+    }
+    return false
+  })
+
+  if (matchedMem) {
+    return NextResponse.json(
+      { ok: true, verified: true, payment: { id: matchedMem.id, code: matchedMem.code || checkCode, amount: matchedMem.amount, receivedAt: matchedMem.receivedAt } },
+      { headers: NO_STORE },
+    )
   }
 
-  // Optional Supabase table check if running across multiple serverless instances
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL
   const key = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ?? process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY
   if (url && key) {
@@ -116,20 +147,20 @@ export async function GET(request: NextRequest) {
         .maybeSingle()
       if (data && Number(data.amount) > 0) {
         return NextResponse.json(
-          { ok: true, verified: true, payment: { code: data.transfer_code, amount: Number(data.amount), receivedAt: data.received_at } },
+          { ok: true, verified: true, payment: { id: data.transfer_code, code: data.transfer_code, amount: Number(data.amount), receivedAt: data.received_at } },
           { headers: NO_STORE },
         )
       }
     } catch {}
   }
 
-  return NextResponse.json({ ok: true, verified: false }, { headers: NO_STORE })
+  return NextResponse.json({ ok: true, verified: false, lastWebhook: lastWebhookDebug }, { headers: NO_STORE })
 }
 
 /**
  * POST /api/webhooks/vcb
- * Receives forwarded VCB Digibank balance notifications from the store's Android phone
- * (via MacroDroid / Notification Forwarder) OR an authenticated test trigger from the POS UI.
+ * Receives forwarded VCB Digibank balance notifications from Android (MacroDroid)
+ * in ANY format (plain text `text/plain`, raw unescaped JSON, form-urlencoded, or query params).
  */
 export async function POST(request: NextRequest) {
   if (Number(request.headers.get('content-length') ?? 0) > 16384) {
@@ -153,36 +184,55 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: 'Không đọc được nội dung thông báo.' }, { status: 400, headers: NO_STORE })
   }
 
-  let payload: unknown = rawBody
+  // Also check query parameter `?text=...` in case user puts notification in URL query
+  const queryText = request.nextUrl.searchParams.get('text') ?? ''
+  const combinedRaw = [rawBody, queryText].filter(Boolean).join(' ')
+
+  let payload: unknown = combinedRaw
   const contentType = request.headers.get('content-type') ?? ''
-  if (contentType.includes('application/x-www-form-urlencoded')) {
+  if (contentType.includes('application/x-www-form-urlencoded') && rawBody) {
     const form = new URLSearchParams(rawBody)
     payload = Object.fromEntries(form.entries())
-  } else {
+  } else if (rawBody.trim().startsWith('{')) {
     try {
       payload = JSON.parse(rawBody)
     } catch {
-      payload = rawBody
+      // Important: if MacroDroid substituted unescaped newlines or quotes inside {"text":"..."},
+      // JSON.parse throws, so we gracefully fall back to parsing rawBody as plain text!
+      payload = combinedRaw
     }
   }
 
-  const bodySecret = payload && typeof payload === 'object' ? (payload as Record<string, unknown>).secret ?? (payload as Record<string, unknown>).key : undefined
+  const bodySecret =
+    payload && typeof payload === 'object' ? (payload as Record<string, unknown>).secret ?? (payload as Record<string, unknown>).key : undefined
   if (!sessionAuthenticated && !secretAuthenticated && !webhookSecretMatches(bodySecret)) {
     return NextResponse.json({ error: 'Mã xác thực Webhook không hợp lệ.' }, { status: 401, headers: NO_STORE })
   }
 
+  const receivedAt = new Date().toISOString()
   const parsed = parseBankNotification(payload)
-  if (!parsed) {
-    return NextResponse.json({ ok: true, matched: false, reason: 'ignored_non_credit_or_no_code' }, { headers: NO_STORE })
-  }
-  if (!parsed.accountMatched) {
-    return NextResponse.json({ ok: true, matched: false, reason: 'account_mismatch' }, { headers: NO_STORE })
+  lastWebhookDebug = {
+    receivedAt,
+    rawPreview: combinedRaw.replace(/\s+/g, ' ').trim().slice(0, 140),
+    matched: Boolean(parsed),
+    amount: parsed?.amount ?? null,
+    codes: parsed?.codes ?? [],
   }
 
-  const receivedAt = new Date().toISOString()
-  const records = parsed.codes.map((code) => ({ code, amount: parsed.amount, receivedAt, rawText: parsed.rawText }))
-  for (const record of records) {
-    rememberVerified(record)
+  if (!parsed) {
+    return NextResponse.json({ ok: true, matched: false, reason: 'ignored_non_credit_or_unparseable' }, { headers: NO_STORE })
+  }
+
+  const targetCodes = parsed.codes.length ? parsed.codes : ['']
+  for (const code of targetCodes) {
+    const record: VerifiedRecord = {
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      code,
+      amount: parsed.amount,
+      receivedAt,
+      rawText: parsed.rawText,
+    }
+    rememberCredit(record)
     await broadcastAndPersistPayment(record)
   }
 

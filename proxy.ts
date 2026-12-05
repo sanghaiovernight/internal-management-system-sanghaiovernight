@@ -5,7 +5,7 @@ import {publicPwaAsset} from '@/lib/public-pwa-assets'
 const publicPaths=new Set(['/login','/api/auth/login','/api/auth/logout'])
 export function proxy(request:NextRequest){
  const path=request.nextUrl.pathname
- if(publicPaths.has(path)||publicPwaAsset(path))return NextResponse.next()
+ if(publicPaths.has(path)||publicPwaAsset(path)||(path==='/api/webhooks/vcb'&&request.method==='POST'))return NextResponse.next()
  if(!validSession(request.cookies.get(SESSION_COOKIE)?.value)){
   const response=path.startsWith('/api/')?NextResponse.json({error:'Phiên đã khóa. Vui lòng đăng nhập.'},{status:401}):NextResponse.redirect(new URL('/login',publicRequestOrigin(request)))
   response.headers.set('Cache-Control','no-store');return response

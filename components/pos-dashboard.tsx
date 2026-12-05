@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react'
 import useSWR from 'swr'
-import { Minus, Plus, Search, ShoppingBag, Package, BarChart3, BarChartBig, PieChart, CreditCard, Banknote, Trash2, X, ChevronDown, ReceiptText, AlertTriangle, CircleDollarSign, Users, TrendingUp, Pencil, Sun, Moon, CheckCircle2, AlertCircle } from 'lucide-react'
+import { Minus, Plus, Search, ShoppingBag, Package, BarChart3, BarChartBig, PieChart, CreditCard, Banknote, Trash2, X, ChevronDown, ReceiptText, AlertTriangle, CircleDollarSign, Users, TrendingUp, Pencil, Sun, Moon, CheckCircle2, AlertCircle, Volume2, Smartphone, Copy } from 'lucide-react'
 
 import { Button } from '@/components/ui/button'
 import { getSupabaseClient } from '@/lib/supabase/client'
@@ -14,6 +14,7 @@ import InvoicesView from './invoices-view'
 import ReceiptPrinter, { type ReceiptPrinterHandle } from './receipt-printer'
 import { useReceiptSettings, useOrders } from '@/lib/hooks/use-receipts'
 import { normalizeOrder } from '@/lib/receipts'
+import { announceVerifiedPayment } from '@/lib/payment-sound'
 
 import ThemeToggle from './theme-toggle'
 import SessionLock from './session-lock'
@@ -246,11 +247,12 @@ export function PosDashboard() {
     setCart((current) => current.flatMap((line) => line.id !== id ? [line] : line.quantity + delta <= 0 ? [] : [{ ...line, quantity: line.quantity + delta }]))
   }
 
-  async function completePayment(printRequested = receiptConfig.settings.auto_print) {
-    if (paymentLock.current || !canCheckout || (paymentMethod === 'cash' && received < total)) return
+  async function completePayment(printRequested = receiptConfig.settings.auto_print, methodOverride?: 'cash' | 'transfer') {
+    const effectiveMethod = methodOverride ?? paymentMethod
+    if (paymentLock.current || !canCheckout || (effectiveMethod === 'cash' && received < total)) return
     paymentLock.current = true; setPaying(true)
     const dateTime = new Date().toISOString()
-    const method = paymentMethod === 'cash' ? 'Tiền mặt' : 'Chuyển khoản'
+    const method = effectiveMethod === 'cash' ? 'Tiền mặt' : 'Chuyển khoản'
     const normalizedItems = safeCart.map((item) => ({ id: item.id, name: item.name, price: Number(item.price), quantity: item.quantity, category: item.category || FALLBACK_CATEGORY, note: String(item.note || '').trim() }))
     const fingerprint = JSON.stringify([normalizedItems, Math.round(total), method])
     if (paymentAttempt.current?.fingerprint !== fingerprint) paymentAttempt.current = { fingerprint, requestId: crypto.randomUUID() }
@@ -259,7 +261,7 @@ export function PosDashboard() {
       ? { ...receiptConfig.settings, bank_name: 'VCB', bank_owner: receiptConfig.settings.bank_owner.trim() || 'Dinh Chinh Thanh Sang' }
       : receiptConfig.settings
     try {
-      const { data, error } = await supabase.rpc('pos_checkout_order', { p_request_id: requestId, p_items: normalizedItems, p_total: Math.round(total), p_method: method, p_receipt: { cash_received: paymentMethod === 'cash' ? received : null, settings: checkoutSettings, qr_url: null } })
+      const { data, error } = await supabase.rpc('pos_checkout_order', { p_request_id: requestId, p_items: normalizedItems, p_total: Math.round(total), p_method: method, p_receipt: { cash_received: effectiveMethod === 'cash' ? received : null, settings: checkoutSettings, qr_url: null } })
       if (error) throw new Error(error.message)
       applyInventoryChange(inventoryProducts.map((product) => {
         const saved = data.products.find((row) => row.id === product.id)
@@ -425,7 +427,256 @@ function resolveModalBank(receiptSettings: import('@/lib/receipts').ReceiptSetti
   return { ...DEFAULT_VCB_ACCOUNT }
 }
 
-function PaymentModal({ autoPrint, receiptSettings, onSaveSettings, disabled, busy, items, subtotal, method, setMethod, received, cashReceived, setCashReceived, change, suggestions, billCode, onClose, onComplete }: { autoPrint: boolean; receiptSettings: import('@/lib/receipts').ReceiptSettings; onSaveSettings: (settings: import('@/lib/receipts').ReceiptSettings) => Promise<boolean>; disabled: boolean; busy: boolean; items: { id?: string; name: string; quantity: number; price: number }[]; subtotal: number; method: 'cash' | 'transfer'; setMethod: (method: 'cash' | 'transfer') => void; received: number; cashReceived: string; setCashReceived: (value: string) => void; change: number; suggestions: number[]; billCode: string; onClose: () => void; onComplete: (printRequested: boolean) => void }) { const initialBank = resolveModalBank(receiptSettings); const [qrExpanded, setQrExpanded] = useState(false); const [bankOpen, setBankOpen] = useState(false); const [savingBank, setSavingBank] = useState(false); const [bankId, setBankId] = useState<string>(initialBank.bankId); const [accountNo, setAccountNo] = useState<string>(initialBank.accountNo); const [accountName, setAccountName] = useState<string>(initialBank.accountName); useEffect(() => { const resolved = resolveModalBank(receiptSettings); setBankId(resolved.bankId); setAccountNo(resolved.accountNo); setAccountName(resolved.accountName) }, [receiptSettings.bank_name, receiptSettings.bank_account, receiptSettings.bank_owner]); const saveBank = async () => { if (!accountNo.trim() || savingBank) return; setSavingBank(true); try { const nextBank = bankId.trim().toUpperCase() || 'VCB'; await onSaveSettings({ ...receiptSettings, bank_name: nextBank, bank_account: accountNo.trim(), bank_owner: accountName.trim(), show_qr: accountName.trim() ? true : receiptSettings.show_qr }); try { localStorage.removeItem('vietqr-config') } catch {} setBankId(nextBank); setBankOpen(false) } finally { setSavingBank(false) } }; const effectiveBank = bankId.trim().toUpperCase() || 'VCB'; const effectiveAccount = accountNo.trim(); const effectiveOwner = accountName.trim(); const transferNote = receiptSettings.store_name?.trim() || 'SangHai Overnight'; const qrUrl = effectiveAccount ? `https://img.vietqr.io/image/${encodeURIComponent(effectiveBank)}-${encodeURIComponent(effectiveAccount)}-compact2.png?amount=${subtotal}&addInfo=${encodeURIComponent(transferNote)}&accountName=${encodeURIComponent(effectiveOwner)}` : null; const bankSummary = effectiveAccount ? `${effectiveBank} · ${effectiveAccount}${effectiveOwner ? ` · ${effectiveOwner}` : ''}` : 'Chưa cấu hình số tài khoản'; useEffect(() => { const onEscape = (event: KeyboardEvent) => { if (event.key !== 'Escape') return; if (qrExpanded) { setQrExpanded(false); return } onClose() }; window.addEventListener('keydown', onEscape); return () => window.removeEventListener('keydown', onEscape) }, [qrExpanded, onClose]); return <div className="fixed inset-0 z-50 grid place-items-center bg-black/60 p-4 backdrop-blur-sm"><div role="dialog" aria-modal="true" aria-labelledby="payment-title" className="w-full max-w-lg overflow-hidden rounded-2xl bg-surface shadow-2xl">{qrExpanded && qrUrl && <div className="absolute inset-0 z-10 grid place-items-center bg-[#2A1810]/55 p-5 backdrop-blur-sm"><div className="w-full max-w-sm rounded-2xl bg-surface p-6 text-center shadow-2xl"><div className="mb-4 flex items-center justify-between"><h3 className="font-bold">Mã QR thanh toán</h3><button aria-label="Đóng mã QR" onClick={() => setQrExpanded(false)} className="grid size-8 place-items-center rounded-lg text-subtle hover:bg-inset"><X /></button></div><img src={qrUrl} alt={`Mã QR VietQR ${effectiveBank} ${effectiveAccount}`} className="mx-auto h-auto w-80 rounded-xl border border-line object-contain" /><p className="mt-3 text-xs font-medium text-subtle">{bankSummary}</p><p className="mt-1 text-sm font-semibold">Số tiền cần thanh toán: {money(subtotal)}</p><Button className="mt-4 w-full" onClick={() => setQrExpanded(false)}>Đóng</Button></div></div>}<div className="flex items-center justify-between border-b border-line p-5"><div><h2 id="payment-title" className="text-lg font-bold">Thanh toán đơn hàng</h2><p className="mt-1 text-xs text-subtle">Mã bill: {billCode}</p></div><button aria-label="Đóng" onClick={onClose} className="grid size-8 place-items-center rounded-lg text-subtle hover:bg-inset"><X /></button></div><div className="p-5"><div className="mb-5 rounded-xl bg-success-soft p-4 text-center"><p className="text-xs font-medium text-subtle">Tổng cần thanh toán</p><p className="mt-1 text-3xl font-black text-price">{money(subtotal)}</p></div><div className="mb-5 grid grid-cols-2 rounded-xl bg-inset p-1"><button onClick={() => setMethod('cash')} className={`flex items-center justify-center gap-2 rounded-lg py-2.5 text-sm font-bold ${method === 'cash' ? 'bg-surface   text-price shadow-sm' : 'text-subtle'}`}><Banknote /> Tiền mặt</button><button onClick={() => setMethod('transfer')} className={`flex items-center justify-center gap-2 rounded-lg py-2.5 text-sm font-bold ${method === 'transfer' ? 'bg-surface   text-price shadow-sm' : 'text-subtle'}`}><CreditCard /> Chuyển khoản</button></div>{method === 'transfer' && <div className="mb-5 space-y-2"><div className="flex gap-2"><button type="button" disabled={!qrUrl} onClick={() => setQrExpanded(true)} className="flex-1 rounded-xl border border-line bg-success-soft py-3 text-sm font-bold text-price hover:bg-success-soft disabled:opacity-50">Hiện mã QR phóng to</button><button type="button" onClick={() => setBankOpen((value) => !value)} className="rounded-xl border border-line px-3 text-xs font-semibold text-subtle">Cấu hình TK ngân hàng</button></div>{bankOpen && <div className="grid gap-2 rounded-xl border border-line bg-inset p-3 sm:grid-cols-3"><input value={bankId} onChange={(event) => setBankId(event.target.value.toUpperCase())} placeholder="Mã NH: VCB, MB..." className="rounded-lg border px-2 py-2 text-xs" /><input value={accountNo} onChange={(event) => setAccountNo(event.target.value)} placeholder="Số tài khoản" className="rounded-lg border px-2 py-2 text-xs" /><input value={accountName} onChange={(event) => setAccountName(event.target.value)} placeholder="Tên chủ TK" className="rounded-lg border px-2 py-2 text-xs" /><button type="button" disabled={savingBank || !accountNo.trim()} onClick={() => void saveBank()} className="rounded-lg bg-brand px-3 py-2 text-xs font-semibold text-white disabled:opacity-50 sm:col-span-3">{savingBank ? 'Đang lưu...' : 'Lưu cấu hình'}</button></div>}</div>}{method === 'cash' ? <div><label htmlFor="cash" className="mb-2 block text-sm font-semibold">Tiền khách đưa</label><input id="cash" inputMode="numeric" value={cashReceived} onChange={(event) => setCashReceived(event.target.value.replace(/\D/g, ''))} placeholder="Nhập số tiền..." className="h-12 w-full rounded-xl border border-line px-4 text-lg font-bold outline-none focus:border-[#D97706] focus:ring-2 focus:ring-[#D97706]/10" /><div className="mt-3 grid grid-cols-4 gap-2">{suggestions.map((amount) => <button key={amount} onClick={() => setCashReceived(String(amount))} className="rounded-lg border border-line py-2 text-xs font-bold text-subtle hover:border-line hover:text-price">{amount >= 1000 ? `${amount / 1000}k` : amount}</button>)}</div><div className={`mt-5 flex items-center justify-between rounded-xl p-4 ${received > 0 && change < 0 ? 'bg-danger-soft text-danger-ink' : 'bg-inset'}`}><span className="text-sm font-medium">{received > 0 && change < 0 ? 'Còn thiếu' : 'Tiền thừa trả khách'}</span><span className="text-xl font-black">{money(Math.abs(received > 0 && change < 0 ? change : Math.max(change, 0)))}</span></div></div> : <div className="flex flex-col items-center">{qrUrl ? <><img src={qrUrl} onClick={() => setQrExpanded(true)} alt={`Mã QR VietQR ${effectiveBank} ${effectiveAccount}`} className="size-52 cursor-zoom-in rounded-xl border border-line object-contain" /><p className="mt-3 text-sm font-semibold">Quét mã để thanh toán (chạm để phóng to)</p><p className="mt-1 text-xs text-subtle">{bankSummary}</p></> : <div className="w-full rounded-xl border border-dashed border-line p-6 text-center text-sm text-subtle"><p className="font-semibold text-ink">Chưa có số tài khoản nhận chuyển khoản</p><p className="mt-1 text-xs">Bấm “Cấu hình TK ngân hàng” ở trên để nhập số tài khoản Vietcombank (VCB).</p></div>}</div>}<PaymentActions disabled={disabled || busy || (method === 'cash' && received < subtotal)} autoPrint={autoPrint} onComplete={onComplete}/>{autoPrint && <p className="mt-2 text-center text-xs text-subtle">Đang bật tự động in sau khi thanh toán.</p>}</div></div></div> }
+const TRANSFER_CODE_CHARS = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ'
+function makeClientTransferCode() {
+  const bytes = new Uint8Array(5)
+  if (typeof crypto !== 'undefined' && crypto.getRandomValues) crypto.getRandomValues(bytes)
+  else for (let i = 0; i < 5; i++) bytes[i] = Math.floor(Math.random() * 256)
+  return `SH${Array.from(bytes, (b) => TRANSFER_CODE_CHARS[b % TRANSFER_CODE_CHARS.length]).join('')}`
+}
+
+function PaymentModal({ autoPrint, receiptSettings, onSaveSettings, disabled, busy, items, subtotal, method, setMethod, received, cashReceived, setCashReceived, change, suggestions, billCode, onClose, onComplete }: { autoPrint: boolean; receiptSettings: import('@/lib/receipts').ReceiptSettings; onSaveSettings: (settings: import('@/lib/receipts').ReceiptSettings) => Promise<boolean>; disabled: boolean; busy: boolean; items: { id?: string; name: string; quantity: number; price: number }[]; subtotal: number; method: 'cash' | 'transfer'; setMethod: (method: 'cash' | 'transfer') => void; received: number; cashReceived: string; setCashReceived: (value: string) => void; change: number; suggestions: number[]; billCode: string; onClose: () => void; onComplete: (printRequested: boolean, methodOverride?: 'cash' | 'transfer') => void }) {
+  const initialBank = resolveModalBank(receiptSettings)
+  const [qrExpanded, setQrExpanded] = useState(false)
+  const [bankOpen, setBankOpen] = useState(false)
+  const [androidSetupOpen, setAndroidSetupOpen] = useState(false)
+  const [webhookSetupUrl, setWebhookSetupUrl] = useState('')
+  const [copiedWebhook, setCopiedWebhook] = useState(false)
+  const [simulating, setSimulating] = useState(false)
+  const [savingBank, setSavingBank] = useState(false)
+  const [bankId, setBankId] = useState<string>(initialBank.bankId)
+  const [accountNo, setAccountNo] = useState<string>(initialBank.accountNo)
+  const [accountName, setAccountName] = useState<string>(initialBank.accountName)
+  const [transferCode] = useState<string>(() => makeClientTransferCode())
+  const [verifiedAmount, setVerifiedAmount] = useState<number | null>(null)
+  const handledVerification = useRef(false)
+  const completeRef = useRef(onComplete)
+  const autoPrintRef = useRef(autoPrint)
+  completeRef.current = onComplete
+  autoPrintRef.current = autoPrint
+
+  useEffect(() => {
+    const resolved = resolveModalBank(receiptSettings)
+    setBankId(resolved.bankId)
+    setAccountNo(resolved.accountNo)
+    setAccountName(resolved.accountName)
+  }, [receiptSettings.bank_name, receiptSettings.bank_account, receiptSettings.bank_owner])
+
+  useEffect(() => {
+    if (!androidSetupOpen || webhookSetupUrl) return
+    void fetch('/api/webhooks/vcb?setup=1', { cache: 'no-store' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (data?.webhookUrl) setWebhookSetupUrl(String(data.webhookUrl))
+      })
+      .catch(() => {})
+  }, [androidSetupOpen, webhookSetupUrl])
+
+  useEffect(() => {
+    if (method !== 'transfer' || subtotal <= 0 || handledVerification.current) return
+    const requiredAmount = Math.round(subtotal)
+
+    const triggerVerified = (amount: number) => {
+      if (handledVerification.current || amount < requiredAmount) return
+      handledVerification.current = true
+      setVerifiedAmount(amount)
+      announceVerifiedPayment(amount)
+      window.setTimeout(() => {
+        completeRef.current(autoPrintRef.current, 'transfer')
+      }, 1100)
+    }
+
+    const supabase = getSupabaseClient()
+    const channel = supabase
+      .channel('pos-vcb-payment')
+      .on('broadcast', { event: 'vcb-credit' }, (msg: { payload?: { code?: string; amount?: number } }) => {
+        const code = String(msg?.payload?.code ?? '').trim().toUpperCase()
+        const amount = Number(msg?.payload?.amount ?? 0)
+        if (code === transferCode && amount >= requiredAmount) {
+          triggerVerified(amount)
+        }
+      })
+      .subscribe()
+
+    const poll = window.setInterval(() => {
+      if (handledVerification.current) return
+      void fetch(`/api/webhooks/vcb?check=${encodeURIComponent(transferCode)}`, { cache: 'no-store' })
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data) => {
+          if (data?.verified && Number(data?.payment?.amount ?? 0) >= requiredAmount) {
+            triggerVerified(Number(data.payment.amount))
+          }
+        })
+        .catch(() => {})
+    }, 2500)
+
+    return () => {
+      window.clearInterval(poll)
+      void supabase.removeChannel(channel)
+    }
+  }, [method, subtotal, transferCode])
+
+  const saveBank = async () => {
+    if (!accountNo.trim() || savingBank) return
+    setSavingBank(true)
+    try {
+      const nextBank = bankId.trim().toUpperCase() || 'VCB'
+      await onSaveSettings({ ...receiptSettings, bank_name: nextBank, bank_account: accountNo.trim(), bank_owner: accountName.trim(), show_qr: accountName.trim() ? true : receiptSettings.show_qr })
+      try { localStorage.removeItem('vietqr-config') } catch {}
+      setBankId(nextBank)
+      setBankOpen(false)
+    } finally {
+      setSavingBank(false)
+    }
+  }
+
+  const simulateIncomingTransfer = async () => {
+    if (simulating || subtotal <= 0) return
+    setSimulating(true)
+    try {
+      await fetch('/api/webhooks/vcb', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: 'VCB Digibank',
+          text: `Số dư TK VCB ${effectiveAccount || '0339900010'} +${Math.round(subtotal).toLocaleString('en-US')} VND. Ref ${transferCode} SangHai Overnight`,
+        }),
+      })
+    } finally {
+      setSimulating(false)
+    }
+  }
+
+  const effectiveBank = bankId.trim().toUpperCase() || 'VCB'
+  const effectiveAccount = accountNo.trim()
+  const effectiveOwner = accountName.trim()
+  const storePrefix = (receiptSettings.store_name?.trim() || 'SangHai').replace(/\s+/g, ' ').slice(0, 18)
+  const transferNote = `${transferCode} ${storePrefix}`.trim()
+  const qrUrl = effectiveAccount ? `https://img.vietqr.io/image/${encodeURIComponent(effectiveBank)}-${encodeURIComponent(effectiveAccount)}-compact2.png?amount=${subtotal}&addInfo=${encodeURIComponent(transferNote)}&accountName=${encodeURIComponent(effectiveOwner)}` : null
+  const bankSummary = effectiveAccount ? `${effectiveBank} · ${effectiveAccount}${effectiveOwner ? ` · ${effectiveOwner}` : ''}` : 'Chưa cấu hình số tài khoản'
+
+  useEffect(() => {
+    const onEscape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return
+      if (qrExpanded) { setQrExpanded(false); return }
+      onClose()
+    }
+    window.addEventListener('keydown', onEscape)
+    return () => window.removeEventListener('keydown', onEscape)
+  }, [qrExpanded, onClose])
+
+  return (
+    <div className="fixed inset-0 z-50 grid place-items-center bg-black/60 p-4 backdrop-blur-sm">
+      <div role="dialog" aria-modal="true" aria-labelledby="payment-title" className="relative max-h-[92vh] w-full max-w-lg overflow-y-auto rounded-2xl bg-surface shadow-2xl">
+        {verifiedAmount !== null && (
+          <div role="status" className="absolute inset-0 z-20 grid place-items-center bg-surface/95 p-6 text-center backdrop-blur-sm">
+            <div className="space-y-3">
+              <CheckCircle2 className="mx-auto size-16 text-emerald-500 animate-bounce" />
+              <h3 className="text-xl font-black text-success-ink">Đã nhận {money(verifiedAmount)}!</h3>
+              <p className="text-sm font-medium text-subtle">Mã đối soát <b className="text-ink">{transferCode}</b> khớp thành công · Đang tự động chốt đơn...</p>
+            </div>
+          </div>
+        )}
+        {qrExpanded && qrUrl && (
+          <div className="absolute inset-0 z-10 grid place-items-center bg-[#2A1810]/55 p-5 backdrop-blur-sm">
+            <div className="w-full max-w-sm rounded-2xl bg-surface p-6 text-center shadow-2xl">
+              <div className="mb-4 flex items-center justify-between">
+                <h3 className="font-bold">Mã QR thanh toán</h3>
+                <button aria-label="Đóng mã QR" onClick={() => setQrExpanded(false)} className="grid size-8 place-items-center rounded-lg text-subtle hover:bg-inset"><X /></button>
+              </div>
+              <img src={qrUrl} alt={`Mã QR VietQR ${effectiveBank} ${effectiveAccount}`} className="mx-auto h-auto w-80 rounded-xl border border-line object-contain" />
+              <p className="mt-3 text-xs font-medium text-subtle">{bankSummary}</p>
+              <p className="mt-1 text-xs text-subtle">Nội dung CK tự động: <b className="text-ink">{transferCode}</b></p>
+              <p className="mt-1 text-sm font-semibold">Số tiền cần thanh toán: {money(subtotal)}</p>
+              <p className="mt-2 flex items-center justify-center gap-1.5 text-xs text-emerald-600"><span className="size-2 rounded-full bg-emerald-500 animate-pulse" />Đang chờ ngân hàng báo tiền về để tự chốt đơn...</p>
+              <Button className="mt-4 w-full" onClick={() => setQrExpanded(false)}>Đóng</Button>
+            </div>
+          </div>
+        )}
+        <div className="flex items-center justify-between border-b border-line p-5">
+          <div>
+            <h2 id="payment-title" className="text-lg font-bold">Thanh toán đơn hàng</h2>
+            <p className="mt-1 text-xs text-subtle">Mã bill: {billCode}</p>
+          </div>
+          <button aria-label="Đóng" onClick={onClose} className="grid size-8 place-items-center rounded-lg text-subtle hover:bg-inset"><X /></button>
+        </div>
+        <div className="p-5">
+          <div className="mb-5 rounded-xl bg-success-soft p-4 text-center">
+            <p className="text-xs font-medium text-subtle">Tổng cần thanh toán</p>
+            <p className="mt-1 text-3xl font-black text-price">{money(subtotal)}</p>
+          </div>
+          <div className="mb-5 grid grid-cols-2 rounded-xl bg-inset p-1">
+            <button onClick={() => setMethod('cash')} className={`flex items-center justify-center gap-2 rounded-lg py-2.5 text-sm font-bold ${method === 'cash' ? 'bg-surface text-price shadow-sm' : 'text-subtle'}`}><Banknote /> Tiền mặt</button>
+            <button onClick={() => setMethod('transfer')} className={`flex items-center justify-center gap-2 rounded-lg py-2.5 text-sm font-bold ${method === 'transfer' ? 'bg-surface text-price shadow-sm' : 'text-subtle'}`}><CreditCard /> Chuyển khoản</button>
+          </div>
+          {method === 'transfer' && (
+            <div className="mb-4 space-y-2">
+              <div className="flex flex-wrap gap-2">
+                <button type="button" disabled={!qrUrl} onClick={() => setQrExpanded(true)} className="flex-1 rounded-xl border border-line bg-success-soft px-3 py-2.5 text-sm font-bold text-price hover:bg-success-soft disabled:opacity-50">Hiện mã QR phóng to</button>
+                <button type="button" onClick={() => setBankOpen((value) => !value)} className="rounded-xl border border-line px-3 py-2 text-xs font-semibold text-subtle hover:bg-inset">Cấu hình TK</button>
+                <button type="button" onClick={() => setAndroidSetupOpen((value) => !value)} className="flex items-center gap-1 rounded-xl border border-line px-3 py-2 text-xs font-semibold text-subtle hover:bg-inset"><Smartphone className="size-3.5" />Loa tự động</button>
+              </div>
+              {bankOpen && (
+                <div className="grid gap-2 rounded-xl border border-line bg-inset p-3 sm:grid-cols-3">
+                  <input value={bankId} onChange={(event) => setBankId(event.target.value.toUpperCase())} placeholder="Mã NH: VCB, MB..." className="rounded-lg border px-2 py-2 text-xs" />
+                  <input value={accountNo} onChange={(event) => setAccountNo(event.target.value)} placeholder="Số tài khoản" className="rounded-lg border px-2 py-2 text-xs" />
+                  <input value={accountName} onChange={(event) => setAccountName(event.target.value)} placeholder="Tên chủ TK" className="rounded-lg border px-2 py-2 text-xs" />
+                  <button type="button" disabled={savingBank || !accountNo.trim()} onClick={() => void saveBank()} className="rounded-lg bg-brand px-3 py-2 text-xs font-semibold text-white disabled:opacity-50 sm:col-span-3">{savingBank ? 'Đang lưu...' : 'Lưu cấu hình'}</button>
+                </div>
+              )}
+              {androidSetupOpen && (
+                <div className="space-y-2 rounded-xl border border-line bg-inset p-3 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="font-bold text-ink">Kết nối Android bắt thông báo VCB Digibank (0đ)</p>
+                    <button type="button" onClick={() => announceVerifiedPayment(Math.max(subtotal, 50000))} className="inline-flex items-center gap-1 rounded-lg border border-line bg-surface px-2.5 py-1 font-semibold text-ink hover:bg-tint"><Volume2 className="size-3.5" />Thử loa</button>
+                  </div>
+                  <p className="text-subtle">1. Cài <b>MacroDroid</b> trên điện thoại Android có đăng nhập VCB Digibank.<br />2. Trigger: <b>Notification Received → VCB Digibank</b> (có dấu <code>+</code>).<br />3. Action: <b>HTTP Request (POST)</b> vào URL bên dưới, Content-Type <code>application/json</code>, Body: <code>{`{"text":"[not_title] [not_text]"}`}</code>.</p>
+                  <div className="flex items-center gap-1.5">
+                    <input readOnly aria-label="Webhook URL cho Android" value={webhookSetupUrl || 'Đang tạo link bảo mật...'} className="min-w-0 flex-1 rounded-lg border border-line bg-surface px-2.5 py-1.5 font-mono text-[11px] text-ink" />
+                    <button type="button" disabled={!webhookSetupUrl} onClick={() => { void navigator.clipboard?.writeText(webhookSetupUrl); setCopiedWebhook(true); window.setTimeout(() => setCopiedWebhook(false), 2000) }} className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-brand px-2.5 py-1.5 font-semibold text-white disabled:opacity-50"><Copy className="size-3" />{copiedWebhook ? 'Đã chép' : 'Chép URL'}</button>
+                  </div>
+                  <button type="button" disabled={simulating || subtotal <= 0} onClick={() => void simulateIncomingTransfer()} className="w-full rounded-lg border border-brand bg-surface py-1.5 font-semibold text-accent-ink hover:bg-tint disabled:opacity-50">{simulating ? 'Đang giả lập...' : `Giả lập tiền về ${money(subtotal)} (${transferCode}) để test ngay`}</button>
+                </div>
+              )}
+            </div>
+          )}
+          {method === 'cash' ? (
+            <div>
+              <label htmlFor="cash" className="mb-2 block text-sm font-semibold">Tiền khách đưa</label>
+              <input id="cash" inputMode="numeric" value={cashReceived} onChange={(event) => setCashReceived(event.target.value.replace(/\D/g, ''))} placeholder="Nhập số tiền..." className="h-12 w-full rounded-xl border border-line px-4 text-lg font-bold outline-none focus:border-[#D97706] focus:ring-2 focus:ring-[#D97706]/10" />
+              <div className="mt-3 grid grid-cols-4 gap-2">{suggestions.map((amount) => <button key={amount} onClick={() => setCashReceived(String(amount))} className="rounded-lg border border-line py-2 text-xs font-bold text-subtle hover:border-line hover:text-price">{amount >= 1000 ? `${amount / 1000}k` : amount}</button>)}</div>
+              <div className={`mt-5 flex items-center justify-between rounded-xl p-4 ${received > 0 && change < 0 ? 'bg-danger-soft text-danger-ink' : 'bg-inset'}`}>
+                <span className="text-sm font-medium">{received > 0 && change < 0 ? 'Còn thiếu' : 'Tiền thừa trả khách'}</span>
+                <span className="text-xl font-black">{money(Math.abs(received > 0 && change < 0 ? change : Math.max(change, 0)))}</span>
+              </div>
+            </div>
+          ) : (
+            <div className="flex flex-col items-center">
+              {qrUrl ? (
+                <>
+                  <img src={qrUrl} onClick={() => setQrExpanded(true)} alt={`Mã QR VietQR ${effectiveBank} ${effectiveAccount}`} className="size-52 cursor-zoom-in rounded-xl border border-line object-contain" />
+                  <p className="mt-3 text-sm font-semibold">Quét mã để thanh toán (chạm để phóng to)</p>
+                  <p className="mt-1 text-xs text-subtle">{bankSummary}</p>
+                  <div className="mt-2 inline-flex items-center gap-2 rounded-full bg-inset px-3 py-1 text-xs">
+                    <span className="size-2 rounded-full bg-emerald-500 animate-pulse" />
+                    <span className="text-subtle">Đang chờ tự động xác nhận · Mã CK: <b className="font-mono text-ink">{transferCode}</b></span>
+                  </div>
+                </>
+              ) : (
+                <div className="w-full rounded-xl border border-dashed border-line p-6 text-center text-sm text-subtle">
+                  <p className="font-semibold text-ink">Chưa có số tài khoản nhận chuyển khoản</p>
+                  <p className="mt-1 text-xs">Bấm “Cấu hình TK” ở trên để nhập số tài khoản Vietcombank (VCB).</p>
+                </div>
+              )}
+            </div>
+          )}
+          <PaymentActions disabled={disabled || busy || verifiedAmount !== null || (method === 'cash' && received < subtotal)} autoPrint={autoPrint} onComplete={onComplete}/>
+          {autoPrint && <p className="mt-2 text-center text-xs text-subtle">Đang bật tự động in sau khi thanh toán.</p>}
+        </div>
+      </div>
+    </div>
+  )
+}
 
 function PaymentActions({ disabled, autoPrint, onComplete }: {disabled:boolean;autoPrint:boolean;onComplete:(printRequested:boolean)=>void}) {
   return <div className="mt-5 flex flex-col gap-2">{(autoPrint?[true,false]:[false,true]).map((printRequested)=><Button key={String(printRequested)} type="button" disabled={disabled} onClick={()=>onComplete(printRequested)} className={`h-12 w-full rounded-xl text-sm font-bold ${printRequested===autoPrint?'bg-brand text-white':'border border-brand bg-surface text-accent-ink'}`}>{printRequested?'Thanh toán & In hóa đơn':'Chỉ thanh toán, không in'}</Button>)}</div>

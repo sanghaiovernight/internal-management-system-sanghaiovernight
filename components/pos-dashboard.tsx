@@ -257,9 +257,9 @@ export function PosDashboard() {
     const fingerprint = JSON.stringify([normalizedItems, Math.round(total), method])
     if (paymentAttempt.current?.fingerprint !== fingerprint) paymentAttempt.current = { fingerprint, requestId: crypto.randomUUID() }
     const requestId = paymentAttempt.current!.requestId
-    const normalizedBankAccount = receiptConfig.settings.bank_account.trim() === '9339900010' ? '0339900010' : receiptConfig.settings.bank_account.trim()
-    const checkoutSettings = normalizedBankAccount === '0339900010' && ['','MB','MBBANK','VCB'].includes(receiptConfig.settings.bank_name.trim().toUpperCase())
-      ? { ...receiptConfig.settings, bank_name: 'VCB', bank_account: '0339900010', bank_owner: receiptConfig.settings.bank_owner.trim() || 'Dinh Chinh Thanh Sang' }
+    const normalizedBankAccount = receiptConfig.settings.bank_account.trim() === '0339900010' ? '9339900010' : receiptConfig.settings.bank_account.trim()
+    const checkoutSettings = normalizedBankAccount === '9339900010' && ['','MB','MBBANK','VCB'].includes(receiptConfig.settings.bank_name.trim().toUpperCase())
+      ? { ...receiptConfig.settings, bank_name: 'VCB', bank_account: '9339900010', bank_owner: receiptConfig.settings.bank_owner.trim() || 'Dinh Chinh Thanh Sang' }
       : receiptConfig.settings
     try {
       const { data, error } = await supabase.rpc('pos_checkout_order', { p_request_id: requestId, p_items: normalizedItems, p_total: Math.round(total), p_method: method, p_receipt: { cash_received: effectiveMethod === 'cash' ? received : null, settings: checkoutSettings, qr_url: null } })
@@ -412,11 +412,11 @@ function BestSellerTable({ transactions, products }: { transactions: Transaction
 
 function Metric({ icon: Icon, label, value, helper }: { icon: typeof CircleDollarSign; label: string; value: string; helper: string }) { return <div className="rounded-2xl border border-line bg-surface p-5 shadow-sm"><div className="flex items-center gap-3"><div className="grid size-10 place-items-center rounded-xl bg-tint text-price"><Icon /></div><span className="text-sm font-medium text-subtle">{label}</span></div><p className="mt-5 text-2xl font-black tracking-tight">{value}</p><p className="mt-2 text-xs text-success-ink">{helper}</p></div> }
 
-const DEFAULT_VCB_ACCOUNT = { bankId: 'VCB', accountNo: '0339900010', accountName: 'Dinh Chinh Thanh Sang' } as const
+const DEFAULT_VCB_ACCOUNT = { bankId: 'VCB', accountNo: '9339900010', accountName: 'Dinh Chinh Thanh Sang' } as const
 
 function resolveModalBank(receiptSettings: import('@/lib/receipts').ReceiptSettings) {
   const rawAccount = receiptSettings.bank_account?.trim() || ''
-  const dbAccount = rawAccount === '9339900010' ? '0339900010' : rawAccount
+  const dbAccount = rawAccount === '0339900010' ? '9339900010' : rawAccount
   const dbOwner = receiptSettings.bank_owner?.trim() || ''
   const dbBank = receiptSettings.bank_name?.trim().toUpperCase() || ''
   if (dbAccount) {
@@ -469,9 +469,8 @@ function PaymentModal({ autoPrint, receiptSettings, onSaveSettings, disabled, bu
     setBankId(resolved.bankId)
     setAccountNo(resolved.accountNo)
     setAccountName(resolved.accountName)
-    // Auto-heal saved 9339900010 typo in DB so future receipts & QR codes use 0339900010
-    if (receiptSettings.bank_account?.trim() === '9339900010') {
-      void onSaveSettings({ ...receiptSettings, bank_name: 'VCB', bank_account: '0339900010', bank_owner: resolved.accountName || 'Dinh Chinh Thanh Sang' })
+    if (receiptSettings.bank_account?.trim() === '0339900010') {
+      void onSaveSettings({ ...receiptSettings, bank_name: 'VCB', bank_account: '9339900010', bank_owner: resolved.accountName || 'Dinh Chinh Thanh Sang' })
     }
   }, [receiptSettings.bank_name, receiptSettings.bank_account, receiptSettings.bank_owner])
 
@@ -556,7 +555,7 @@ function PaymentModal({ autoPrint, receiptSettings, onSaveSettings, disabled, bu
       await fetch('/api/webhooks/vcb', {
         method: 'POST',
         headers: { 'Content-Type': 'text/plain' },
-        body: `VCB Digibank Số dư TK VCB ${effectiveAccount || '0339900010'} +${Math.round(subtotal).toLocaleString('en-US')} VND. Ref ${transferCode} SangHai Overnight`,
+        body: `VCB Digibank Số dư TK VCB ${effectiveAccount || '9339900010'} +${Math.round(subtotal).toLocaleString('en-US')} VND. Ref ${transferCode} SangHai Overnight`,
       })
     } finally {
       setSimulating(false)
@@ -647,7 +646,7 @@ function PaymentModal({ autoPrint, receiptSettings, onSaveSettings, disabled, bu
                     <p className="font-bold text-ink">Kết nối Android bắt thông báo VCB Digibank (0đ)</p>
                     <button type="button" onClick={() => { primePaymentAudio(); announceVerifiedPayment(Math.max(subtotal, 60000)) }} className="inline-flex items-center gap-1 rounded-lg border border-line bg-surface px-2.5 py-1 font-semibold text-ink hover:bg-tint"><Volume2 className="size-3.5" />Thử loa</button>
                   </div>
-                  <p className="text-subtle">1. Trong MacroDroid, phải bấm vào dòng <b>Thông báo đã nhận</b> có dấu chấm than đỏ để <b>Bật quyền truy cập thông báo (Notification Access)</b> cho MacroDroid.<br />2. Vào <b>Yêu cầu HTTP (POST)</b> → dán lại URL <b>chính thức</b> bên dưới (không dùng link preview có đuôi ngẫu nhiên).<br />3. Sang tab <b>Nội dung</b>: chọn Loại nội dung <code>text/plain</code>, ô Văn bản bấm nút <code>...</code> chọn <b>Tiêu đề thông báo + Văn bản thông báo</b> (hoặc dán <code>{macroDroidBody}</code>):</p>
+                  <p className="text-subtle">1. Quyền đọc thông báo nằm ở <b>Cài đặt điện thoại → Quyền riêng tư / Bảo mật → Quyền đặc biệt → Quyền truy cập thông báo (Notification Access) → Bật MacroDroid</b> (không phải mục <i>Quyền ứng dụng → Thông báo</i>).<br />2. Vào <b>Yêu cầu HTTP (POST)</b> → dán đúng URL <code>...sanghaio.vercel.app...</code> bên dưới:<br />3. Tab <b>Nội dung</b>: chọn <code>text/plain</code>, dán <code>{macroDroidBody}</code> (có khoảng trắng ở giữa):</p>
                   <div className="flex items-center gap-1.5">
                     <input readOnly aria-label="Webhook URL cho Android" value={webhookSetupUrl || 'Đang tạo link bảo mật...'} className="min-w-0 flex-1 rounded-lg border border-line bg-surface px-2.5 py-1.5 font-mono text-[11px] text-ink" />
                     <button type="button" disabled={!webhookSetupUrl} onClick={() => { void navigator.clipboard?.writeText(webhookSetupUrl); setCopiedWebhook(true); window.setTimeout(() => setCopiedWebhook(false), 2000) }} className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-brand px-2.5 py-1.5 font-semibold text-white disabled:opacity-50"><Copy className="size-3" />{copiedWebhook ? 'Đã chép' : 'Chép URL'}</button>
@@ -656,11 +655,11 @@ function PaymentModal({ autoPrint, receiptSettings, onSaveSettings, disabled, bu
                     <input readOnly aria-label="Nội dung Body cho MacroDroid" value={macroDroidBody} className="min-w-0 flex-1 rounded-lg border border-line bg-surface px-2.5 py-1.5 font-mono text-[11px] text-ink" />
                     <button type="button" onClick={() => { void navigator.clipboard?.writeText(macroDroidBody); setCopiedBody(true); window.setTimeout(() => setCopiedBody(false), 2000) }} className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-line bg-surface px-2.5 py-1.5 font-semibold text-ink hover:bg-tint"><Copy className="size-3" />{copiedBody ? 'Đã chép' : 'Chép Body'}</button>
                   </div>
-                  {lastWebhookInfo && (
-                    <p className="rounded-lg bg-surface px-2.5 py-1.5 text-[11px] text-subtle">
-                      Tín hiệu gần nhất ({new Date(lastWebhookInfo.receivedAt).toLocaleTimeString('vi-VN')}): <code className="text-ink">{lastWebhookInfo.rawPreview || '(trống)'}</code>
-                    </p>
-                  )}
+                  <p className="rounded-lg bg-surface px-2.5 py-1.5 text-[11px] text-subtle">
+                    {lastWebhookInfo
+                      ? <>✅ Đã nhận tín hiệu lúc {new Date(lastWebhookInfo.receivedAt).toLocaleTimeString('vi-VN')}: <code className="text-ink">{lastWebhookInfo.rawPreview || '(trống)'}</code></>
+                      : <>⚠️ Máy chủ chưa nhận được gói tin nào từ điện thoại. Hãy kiểm tra lại URL &amp; Quyền truy cập thông báo đặc biệt trên Android.</>}
+                  </p>
                   <button type="button" disabled={simulating || subtotal <= 0} onClick={() => void simulateIncomingTransfer()} className="w-full rounded-lg border border-brand bg-surface py-1.5 font-semibold text-accent-ink hover:bg-tint disabled:opacity-50">{simulating ? 'Đang giả lập...' : `Giả lập tiền về ${money(subtotal)} (${transferCode}) để test ngay`}</button>
                 </div>
               )}

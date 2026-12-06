@@ -1,27 +1,13 @@
 'use client'
 
-import { useEffect, useState } from 'react'
-import { CheckCircle2, Copy, CreditCard, RefreshCw, Smartphone, Volume2 } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
+import { CheckCircle2, Copy, CreditCard, Printer, RefreshCw, Smartphone, Volume2 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { announceVerifiedPayment, primePaymentAudio } from '@/lib/payment-sound'
-import type { ReceiptSettings } from '@/lib/receipts'
+import { bankQr, hasBankDetails, type ReceiptOrder, type ReceiptSettings } from '@/lib/receipts'
+import ThermalReceipt from './thermal-receipt'
 
-const DEFAULT_VCB = { bankId: 'VCB', accountNo: '9339900010', accountName: 'Dinh Chinh Thanh Sang' } as const
-
-function resolveBank(settings: ReceiptSettings) {
-  const rawAccount = settings.bank_account?.trim() || ''
-  const accountNo = rawAccount === '0339900010' ? '9339900010' : rawAccount
-  const accountName = settings.bank_owner?.trim() || ''
-  const rawBank = settings.bank_name?.trim().toUpperCase() || ''
-  if (accountNo) {
-    return {
-      bankId: !rawBank || rawBank === 'MB' || rawBank === 'MBBANK' ? 'VCB' : rawBank,
-      accountNo,
-      accountName: accountName || (accountNo === DEFAULT_VCB.accountNo ? DEFAULT_VCB.accountName : ''),
-    }
-  }
-  return { ...DEFAULT_VCB }
-}
+export type SettingsTab = 'receipt' | 'bank' | 'speaker'
 
 type WebhookDebug = {
   receivedAt: string
@@ -31,25 +17,29 @@ type WebhookDebug = {
   codes: string[]
 }
 
+const inputClass = 'mt-1.5 w-full min-w-0 rounded-xl border border-line bg-field px-3.5 py-2 text-sm text-ink outline-none transition focus:border-brand'
+
 export default function SettingsView({
   settings,
   pending,
   offline,
   onSave,
+  onPrint,
+  requestedTab,
 }: {
   settings: ReceiptSettings
   pending: boolean
   offline: boolean
   onSave: (next: ReceiptSettings) => Promise<boolean>
+  onPrint: (order: ReceiptOrder, settings: ReceiptSettings) => Promise<void>
+  requestedTab?: { tab: SettingsTab; seq: number } | null
 }) {
-  const initial = resolveBank(settings)
-  const [bankId, setBankId] = useState<string>(initial.bankId)
-  const [accountNo, setAccountNo] = useState<string>(initial.accountNo)
-  const [accountName, setAccountName] = useState<string>(initial.accountName)
-  const [showQrOnReceipt, setShowQrOnReceipt] = useState<boolean>(settings.show_qr)
-  const [autoPrint, setAutoPrint] = useState<boolean>(settings.auto_print)
-  const [saving, setSaving] = useState(false)
-  const [saveMsg, setSaveMsg] = useState<{ text: string; error?: boolean } | null>(null)
+  const [tab, setTab] = useState<SettingsTab>(requestedTab?.tab ?? 'receipt')
+  const [draft, setDraft] = useState<ReceiptSettings>(settings)
+  const [dirty, setDirty] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [message, setMessage] = useState<{ text: string; error?: boolean } | null>(null)
+  const migratedOldAccount = useRef(false)
 
   const [webhookUrl, setWebhookUrl] = useState('')
   const [lastWebhook, setLastWebhook] = useState<WebhookDebug | null>(null)
@@ -61,13 +51,35 @@ export default function SettingsView({
   const macroDroidBody = '{not_title} {notification}'
 
   useEffect(() => {
-    const next = resolveBank(settings)
-    setBankId(next.bankId)
-    setAccountNo(next.accountNo)
-    setAccountName(next.accountName)
-    setShowQrOnReceipt(settings.show_qr)
-    setAutoPrint(settings.auto_print)
-  }, [settings])
+    if (requestedTab) {
+      setTab(requestedTab.tab)
+      setMessage(null)
+    }
+  }, [requestedTab])
+
+  useEffect(() => {
+    if (!dirty) setDraft(settings)
+  }, [settings, dirty])
+
+  useEffect(() => {
+    if (migratedOldAccount.current) return
+    if (settings.bank_account.trim() === '0339900010') {
+      migratedOldAccount.current = true
+      const next: ReceiptSettings = {
+        ...settings,
+        bank_name: 'VCB',
+        bank_account: '9339900010',
+        bank_owner: settings.bank_owner.trim() || 'Dinh Chinh Thanh Sang',
+      }
+      setDraft((current) => (current.bank_account.trim() === '0339900010' ? { ...current, bank_name: 'VCB', bank_account: '9339900010', bank_owner: next.bank_owner } : current))
+      void onSave(next).catch(() => {})
+    }
+  }, [settings, onSave])
+
+  function edit<K extends keyof ReceiptSettings>(key: K, value: ReceiptSettings[K]) {
+    setDirty(true)
+    setDraft((current) => ({ ...current, [key]: value }))
+  }
 
   const loadWebhookInfo = async () => {
     setLoadingWebhook(true)
@@ -84,6 +96,7 @@ export default function SettingsView({
   }
 
   useEffect(() => {
+    if (tab !== 'speaker') return
     void loadWebhookInfo()
     const timer = window.setInterval(() => {
       void fetch('/api/webhooks/vcb?setup=1', { cache: 'no-store' })
@@ -95,40 +108,69 @@ export default function SettingsView({
         .catch(() => {})
     }, 4000)
     return () => window.clearInterval(timer)
-  }, [])
+  }, [tab])
 
-  const handleSaveBank = async (event: React.FormEvent) => {
-    event.preventDefault()
-    if (!accountNo.trim() || saving) return
-    setSaving(true)
-    setSaveMsg(null)
+  const sample: ReceiptOrder = {
+    id: 'sample',
+    receipt_no: 'IN-THU',
+    created_at: '2026-11-01T05:00:00Z',
+    payment_method: 'Tiền mặt',
+    items: [
+      { name: 'Cà phê sữa', quantity: 2, price: 25000 },
+      { name: 'Bánh mì', quantity: 1, price: 20000 },
+    ],
+    subtotal: 70000,
+    discount: 5000,
+    total: 65000,
+    cash_received: 100000,
+    change_due: 35000,
+    qr_url: typeof window !== 'undefined' ? bankQr(65000, 'IN-THU', draft) : null,
+  }
+
+  async function saveDraft(successServerMsg: string, errorMsg: string) {
+    if (busy) return
+    setBusy(true)
+    setMessage(null)
     try {
-      const nextBank = bankId.trim().toUpperCase() || 'VCB'
-      const synced = await onSave({
-        ...settings,
-        bank_name: nextBank,
-        bank_account: accountNo.trim(),
-        bank_owner: accountName.trim(),
-        show_qr: showQrOnReceipt,
-        auto_print: autoPrint,
-      })
+      const normalized: ReceiptSettings = {
+        ...draft,
+        bank_name: draft.bank_name.trim().toUpperCase(),
+        bank_account: draft.bank_account.trim(),
+        bank_owner: draft.bank_owner.trim(),
+      }
+      const synced = await onSave(normalized)
       try {
         localStorage.removeItem('vietqr-config')
       } catch {}
-      setBankId(nextBank)
-      setSaveMsg({
-        text: synced
-          ? 'Đã lưu cấu hình thanh toán & đồng bộ lên máy chủ.'
-          : 'Đã lưu tạm trên thiết bị. Sẽ đồng bộ khi có mạng.',
+      setDraft(normalized)
+      setDirty(false)
+      setMessage({
+        text: synced ? successServerMsg : 'Đã lưu mẫu trên thiết bị. Chưa đồng bộ máy chủ; hãy lưu lại khi có kết nối.',
       })
     } catch {
-      setSaveMsg({ text: 'Chưa lưu được cấu hình. Vui lòng thử lại.', error: true })
+      setMessage({ text: errorMsg, error: true })
     } finally {
-      setSaving(false)
+      setBusy(false)
     }
   }
 
-  const handleSimulateWebhook = async () => {
+  async function handlePrintSample() {
+    if (busy) return
+    setBusy(true)
+    setMessage(null)
+    try {
+      await onPrint(sample, draft)
+    } catch {
+      setMessage({
+        text: 'Chưa mở được bản in hoặc chưa tải được QR. Hóa đơn đã lưu không bị thay đổi; hãy thử in lại.',
+        error: true,
+      })
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function handleSimulateWebhook() {
     if (testingPing) return
     primePaymentAudio()
     setTestingPing(true)
@@ -136,7 +178,7 @@ export default function SettingsView({
       await fetch('/api/webhooks/vcb', {
         method: 'POST',
         headers: { 'Content-Type': 'text/plain' },
-        body: `VCB Digibank Số dư TK VCB ${accountNo.trim() || '9339900010'} +60,000 VND. Ref SH8K9T2 Kiem tra ket noi`,
+        body: `VCB Digibank Số dư TK VCB ${draft.bank_account.trim() || '9339900010'} +60,000 VND. Ref SH8K9T2 Kiem tra ket noi`,
       })
       announceVerifiedPayment(60000)
       await loadWebhookInfo()
@@ -145,140 +187,288 @@ export default function SettingsView({
     }
   }
 
-  const previewQrUrl = accountNo.trim()
-    ? `https://img.vietqr.io/image/${encodeURIComponent(bankId.trim().toUpperCase() || 'VCB')}-${encodeURIComponent(accountNo.trim())}-compact2.png?amount=50000&addInfo=${encodeURIComponent('SHDEMO SangHai')}&accountName=${encodeURIComponent(accountName.trim())}`
-    : null
+  const normalizedBankId = draft.bank_name.trim().toUpperCase()
+  const previewQrUrl =
+    draft.bank_account.trim() && normalizedBankId
+      ? `https://img.vietqr.io/image/${encodeURIComponent(normalizedBankId)}-${encodeURIComponent(draft.bank_account.trim())}-compact2.png?amount=50000&addInfo=${encodeURIComponent('SHDEMO SangHai')}&accountName=${encodeURIComponent(draft.bank_owner.trim())}`
+      : null
 
   return (
-    <section className="min-w-0 space-y-6">
+    <section className="min-w-0 space-y-5">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <p className="mb-1 text-sm font-medium text-subtle">Hệ thống &amp; Tích hợp</p>
-          <h1 className="text-2xl font-bold tracking-tight">Cài đặt thanh toán &amp; Loa tự động</h1>
+          <h1 className="text-2xl font-bold tracking-tight">Cài đặt</h1>
         </div>
         {(pending || offline) && (
           <span className="rounded-full bg-tint px-3 py-1 text-xs font-semibold text-accent-ink">
-            {pending ? 'Đang chờ đồng bộ máy chủ' : 'Chế độ ngoại tuyến'}
+            {pending ? 'Chưa đồng bộ máy chủ' : 'Chế độ ngoại tuyến'}
           </span>
         )}
       </div>
 
-      <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.1fr)]">
-        {/* Card 1: Bank & VietQR Configuration */}
-        <form onSubmit={handleSaveBank} className="flex flex-col justify-between rounded-2xl border border-line bg-surface p-6 shadow-sm">
-          <div className="space-y-5">
-            <div className="flex items-start justify-between gap-3">
-              <div className="flex items-center gap-3">
-                <div className="grid size-10 shrink-0 place-items-center rounded-xl bg-tint text-price">
-                  <CreditCard className="size-5" />
-                </div>
-                <div>
-                  <h2 className="font-bold">Tài khoản nhận chuyển khoản (VietQR)</h2>
-                  <p className="text-xs text-subtle">Áp dụng đồng bộ cho màn hình thu ngân POS và mẫu in hóa đơn</p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => {
-                  setBankId('VCB')
-                  setAccountNo('9339900010')
-                  setAccountName('Dinh Chinh Thanh Sang')
-                }}
-                className="shrink-0 rounded-lg border border-line bg-inset px-2.5 py-1.5 text-xs font-semibold text-ink transition hover:bg-tint"
-              >
-                Mặc định VCB
-              </button>
-            </div>
+      <div className="flex flex-wrap gap-1 rounded-xl bg-inset p-1">
+        {(
+          [
+            ['receipt', 'Thiết kế mẫu in', Printer],
+            ['bank', 'Tài khoản & VietQR', CreditCard],
+            ['speaker', 'Loa tự động', Volume2],
+          ] as const
+        ).map(([key, label, Icon]) => (
+          <button
+            key={key}
+            type="button"
+            disabled={busy}
+            onClick={() => {
+              setTab(key)
+              setMessage(null)
+            }}
+            className={`flex items-center gap-2 rounded-lg px-3.5 py-2 text-sm font-semibold transition ${
+              tab === key ? 'bg-surface text-accent-ink shadow-sm' : 'text-subtle hover:text-ink'
+            }`}
+          >
+            <Icon className="size-4" />
+            {label}
+          </button>
+        ))}
+      </div>
 
-            <div className="grid gap-4 sm:grid-cols-2">
+      {message && (
+        <p
+          role="status"
+          className={`break-words rounded-xl px-4 py-3 text-sm font-semibold ${
+            message.error ? 'bg-danger-soft text-danger-ink' : 'bg-tint text-accent-ink'
+          }`}
+        >
+          {message.text}
+        </p>
+      )}
+
+      {tab === 'receipt' && (
+        <>
+          <p className="text-sm text-subtle">
+            {pending
+              ? 'Mẫu đang lưu trên thiết bị, chưa đồng bộ. Nhấn Lưu mẫu hóa đơn để thử đồng bộ lại.'
+              : offline
+                ? 'Đang dùng mẫu lưu trên thiết bị vì chưa kết nối được máy chủ.'
+                : 'Mẫu dùng chung cho các lần thanh toán tiếp theo.'}
+          </p>
+          <div className="grid min-w-0 gap-5 lg:grid-cols-2">
+            <form
+              className="min-w-0 space-y-3 rounded-2xl border border-line bg-surface p-5 text-ink shadow-sm"
+              onSubmit={(event) => {
+                event.preventDefault()
+                void saveDraft('Đã lưu mẫu hóa đơn lên máy chủ.', 'Chưa lưu được mẫu hóa đơn. Vui lòng thử lại.')
+              }}
+            >
+              {(
+                [
+                  ['store_name', 'Tên cửa hàng'],
+                  ['subtitle', 'Dòng mô tả phụ'],
+                  ['address', 'Địa chỉ'],
+                  ['phone', 'Số điện thoại'],
+                  ['wifi_name', 'Tên Wifi'],
+                  ['wifi_password', 'Mật khẩu Wifi'],
+                  ['footer', 'Lời cảm ơn cuối bill'],
+                ] as const
+              ).map(([key, label]) => (
+                <label key={key} className="block text-sm font-semibold">
+                  {label}
+                  <input
+                    required={key === 'store_name'}
+                    maxLength={500}
+                    value={draft[key]}
+                    onChange={(event) => edit(key, event.target.value)}
+                    className={inputClass}
+                  />
+                </label>
+              ))}
+
+              <div className="space-y-2 rounded-xl bg-inset p-3.5 text-sm">
+                <label className="flex cursor-pointer items-center gap-2.5 font-medium">
+                  <input
+                    type="checkbox"
+                    checked={draft.show_qr}
+                    onChange={(event) => edit('show_qr', event.target.checked)}
+                    className="size-4 accent-[#D97706]"
+                  />
+                  <span>Hiển thị mã QR chuyển khoản trên bill</span>
+                </label>
+                <label className="flex cursor-pointer items-center gap-2.5 font-medium">
+                  <input
+                    type="checkbox"
+                    checked={draft.auto_print}
+                    onChange={(event) => edit('auto_print', event.target.checked)}
+                    className="size-4 accent-[#D97706]"
+                  />
+                  <span>Tự động in khi thanh toán</span>
+                </label>
+              </div>
+
+              {draft.show_qr && !hasBankDetails(draft) && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-tint px-3.5 py-2.5 text-xs text-accent-ink">
+                  <span>Vui lòng nhập đủ mã ngân hàng, số tài khoản và tên chủ tài khoản để hiển thị QR.</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTab('bank')
+                      setMessage(null)
+                    }}
+                    className="font-bold underline underline-offset-2"
+                  >
+                    Thiết lập tài khoản →
+                  </button>
+                </div>
+              )}
+
+              {draft.show_qr && hasBankDetails(draft) && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line bg-field px-3.5 py-2.5 text-xs">
+                  <span className="text-subtle">
+                    QR trên bill đang dùng:{' '}
+                    <b className="text-ink">
+                      {draft.bank_name.trim().toUpperCase()} · {draft.bank_account.trim()} · {draft.bank_owner.trim()}
+                    </b>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTab('bank')
+                      setMessage(null)
+                    }}
+                    className="font-bold text-accent-ink hover:underline"
+                  >
+                    Đổi tài khoản
+                  </button>
+                </div>
+              )}
+
+              <div className="flex flex-wrap gap-2 pt-1">
+                <button disabled={busy} className="rounded-xl bg-brand px-4 py-2.5 text-sm font-bold text-white hover:bg-brand-hover disabled:opacity-50">
+                  Lưu mẫu hóa đơn
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void handlePrintSample()}
+                  className="rounded-xl bg-inset px-4 py-2.5 text-sm font-semibold text-ink hover:bg-tint disabled:opacity-50"
+                >
+                  In thử mẫu này
+                </button>
+              </div>
+            </form>
+
+            <div className="min-w-0 overflow-x-auto rounded-2xl bg-inset p-4" aria-label="Xem trước mẫu hóa đơn">
+              <div className="mx-auto w-fit shadow-lg">
+                <ThermalReceipt order={sample} settings={draft} />
+              </div>
+            </div>
+          </div>
+        </>
+      )}
+
+      {tab === 'bank' && (
+        <div className="grid gap-6 lg:grid-cols-[minmax(0,1.1fr)_minmax(0,0.9fr)]">
+          <form
+            className="flex flex-col justify-between rounded-2xl border border-line bg-surface p-6 text-ink shadow-sm"
+            onSubmit={(event) => {
+              event.preventDefault()
+              void saveDraft('Đã lưu cấu hình tài khoản lên máy chủ.', 'Chưa lưu được cấu hình tài khoản. Vui lòng thử lại.')
+            }}
+          >
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="flex items-center gap-3">
+                  <div className="grid size-10 shrink-0 place-items-center rounded-xl bg-tint text-price">
+                    <CreditCard className="size-5" />
+                  </div>
+                  <div>
+                    <h2 className="font-bold">Tài khoản nhận chuyển khoản (VietQR)</h2>
+                    <p className="text-xs text-subtle">Áp dụng đồng bộ cho màn hình thu ngân POS và mã QR trên hóa đơn K80</p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => {
+                    setDirty(true)
+                    setDraft((current) => ({
+                      ...current,
+                      bank_name: 'VCB',
+                      bank_account: '9339900010',
+                      bank_owner: 'Dinh Chinh Thanh Sang',
+                      show_qr: true,
+                    }))
+                  }}
+                  className="shrink-0 rounded-xl border border-line bg-inset px-3 py-1.5 text-xs font-semibold text-ink transition hover:bg-tint"
+                >
+                  Điền nhanh VCB · 9339900010
+                </button>
+              </div>
+
               <label className="block text-sm font-semibold">
-                Mã ngân hàng
+                Tên Ngân hàng (Mã viết tắt, VD: MB, VCB)
                 <input
-                  value={bankId}
-                  onChange={(e) => setBankId(e.target.value.toUpperCase())}
+                  maxLength={500}
+                  value={draft.bank_name}
+                  onChange={(event) => edit('bank_name', event.target.value.toUpperCase())}
                   placeholder="VD: VCB, MB, ACB..."
-                  className="mt-1.5 h-11 w-full rounded-xl border border-line bg-field px-3.5 text-sm font-semibold text-ink outline-none transition focus:border-brand"
+                  className={inputClass}
                 />
               </label>
               <label className="block text-sm font-semibold">
-                Số tài khoản nhận tiền
+                Số tài khoản
                 <input
-                  required
-                  value={accountNo}
-                  onChange={(e) => setAccountNo(e.target.value)}
+                  maxLength={500}
+                  value={draft.bank_account}
+                  onChange={(event) => edit('bank_account', event.target.value)}
                   placeholder="Nhập số tài khoản..."
-                  className="mt-1.5 h-11 w-full rounded-xl border border-line bg-field px-3.5 font-mono text-sm font-bold text-ink outline-none transition focus:border-brand"
+                  className={`${inputClass} font-mono font-bold`}
                 />
               </label>
-              <label className="block text-sm font-semibold sm:col-span-2">
+              <label className="block text-sm font-semibold">
                 Tên chủ tài khoản
                 <input
-                  value={accountName}
-                  onChange={(e) => setAccountName(e.target.value)}
+                  maxLength={500}
+                  value={draft.bank_owner}
+                  onChange={(event) => edit('bank_owner', event.target.value)}
                   placeholder="VD: Dinh Chinh Thanh Sang"
-                  className="mt-1.5 h-11 w-full rounded-xl border border-line bg-field px-3.5 text-sm font-semibold text-ink outline-none transition focus:border-brand"
+                  className={inputClass}
                 />
               </label>
             </div>
 
-            <div className="space-y-2.5 rounded-xl bg-inset p-3.5 text-sm">
-              <label className="flex cursor-pointer items-center gap-2.5 font-medium">
-                <input
-                  type="checkbox"
-                  checked={showQrOnReceipt}
-                  onChange={(e) => setShowQrOnReceipt(e.target.checked)}
-                  className="size-4 accent-[#D97706]"
-                />
-                <span>In mã QR chuyển khoản trên hóa đơn giấy K80</span>
-              </label>
-              <label className="flex cursor-pointer items-center gap-2.5 font-medium">
-                <input
-                  type="checkbox"
-                  checked={autoPrint}
-                  onChange={(e) => setAutoPrint(e.target.checked)}
-                  className="size-4 accent-[#D97706]"
-                />
-                <span>Tự động in hóa đơn ngay sau khi chốt thanh toán</span>
-              </label>
-            </div>
+            <Button type="submit" disabled={busy} className="mt-6 h-11 w-full rounded-xl bg-brand font-bold text-white hover:bg-brand-hover disabled:opacity-50">
+              {busy ? 'Đang lưu cấu hình...' : 'Lưu cấu hình tài khoản'}
+            </Button>
+          </form>
 
-            {previewQrUrl && (
-              <div className="flex items-center gap-4 rounded-xl border border-line bg-field p-3">
+          <div className="rounded-2xl border border-line bg-surface p-6 shadow-sm">
+            <h3 className="font-bold text-ink">Xem trước mã VietQR tại quầy</h3>
+            <p className="mt-1 text-xs text-subtle">Mỗi đơn hàng tại quầy sẽ tự gắn thêm mã đối soát riêng (VD: <code>SH8K9T2</code>) để loa tự xác nhận khi tiền vào.</p>
+            {previewQrUrl ? (
+              <div className="mt-5 flex flex-col items-center rounded-2xl bg-inset p-6 text-center">
                 <img
                   src={previewQrUrl}
                   alt="Xem trước mã QR"
-                  className="size-20 shrink-0 rounded-lg border border-line bg-white object-contain"
+                  className="size-56 rounded-xl border border-line bg-white object-contain"
                 />
-                <div className="min-w-0 text-xs">
-                  <p className="font-bold text-ink">Xem trước mã VietQR tại quầy</p>
-                  <p className="mt-0.5 truncate text-subtle">
-                    {(bankId.trim().toUpperCase() || 'VCB')} · {accountNo.trim()} · {accountName.trim() || 'Chưa nhập tên'}
-                  </p>
-                  <p className="mt-1 text-[11px] text-subtle">Mỗi đơn hàng tại quầy sẽ tự gắn mã đối soát riêng (VD: <code>SH8K9T2</code>).</p>
-                </div>
+                <p className="mt-3 text-sm font-bold text-ink">
+                  {normalizedBankId} · {draft.bank_account.trim()}
+                </p>
+                {draft.bank_owner.trim() && <p className="mt-0.5 text-xs text-subtle">{draft.bank_owner.trim()}</p>}
+              </div>
+            ) : (
+              <div className="mt-5 rounded-2xl border border-dashed border-line bg-inset p-8 text-center text-sm text-subtle">
+                Nhập đủ mã ngân hàng và số tài khoản ở bên trái để xem trước mã VietQR.
               </div>
             )}
-
-            {saveMsg && (
-              <p
-                role="status"
-                className={`rounded-xl px-3.5 py-2.5 text-xs font-semibold ${
-                  saveMsg.error ? 'bg-danger-soft text-danger-ink' : 'bg-success-soft text-success-ink'
-                }`}
-              >
-                {saveMsg.text}
-              </p>
-            )}
           </div>
+        </div>
+      )}
 
-          <Button type="submit" disabled={saving || !accountNo.trim()} className="mt-5 h-11 w-full rounded-xl bg-brand font-bold text-white hover:bg-brand-hover">
-            {saving ? 'Đang lưu cấu hình...' : 'Lưu cấu hình tài khoản'}
-          </Button>
-        </form>
-
-        {/* Card 2: Free Android VCB Webhook & KiotViet-style Voice Speaker */}
-        <div className="flex flex-col justify-between rounded-2xl border border-line bg-surface p-6 shadow-sm">
-          <div className="space-y-4">
+      {tab === 'speaker' && (
+        <div className="max-w-3xl rounded-2xl border border-line bg-surface p-6 shadow-sm">
+          <div className="space-y-5">
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div className="flex items-center gap-3">
                 <div className="grid size-10 shrink-0 place-items-center rounded-xl bg-tint text-price">
@@ -286,7 +476,7 @@ export default function SettingsView({
                 </div>
                 <div>
                   <h2 className="font-bold">Tự động xác thực &amp; Loa báo tiền về (0đ)</h2>
-                  <p className="text-xs text-subtle">Chuông Ting-Ting + Giọng đọc miền Bắc tự chốt đơn khi VCB báo biến động</p>
+                  <p className="text-xs text-subtle">Chuông Ting-Ting + Giọng đọc miền Bắc tự chốt đơn khi VCB Digibank báo biến động số dư</p>
                 </div>
               </div>
               <button
@@ -295,15 +485,14 @@ export default function SettingsView({
                   primePaymentAudio()
                   announceVerifiedPayment(60000)
                 }}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-line bg-field px-3 py-2 text-xs font-bold text-ink shadow-sm transition hover:bg-tint"
+                className="inline-flex items-center gap-1.5 rounded-xl border border-line bg-field px-3.5 py-2 text-xs font-bold text-ink shadow-sm transition hover:bg-tint"
               >
                 <Volume2 className="size-4 text-price" />
                 Nghe thử loa
               </button>
             </div>
 
-            {/* Live Webhook Status Box */}
-            <div className={`rounded-xl border p-3.5 text-xs ${lastWebhook ? 'border-emerald-500/30 bg-success-soft' : 'border-line bg-inset'}`}>
+            <div className={`rounded-xl border p-4 text-xs ${lastWebhook ? 'border-emerald-500/30 bg-success-soft' : 'border-line bg-inset'}`}>
               <div className="flex items-center justify-between gap-2">
                 <span className="flex items-center gap-2 font-bold text-ink">
                   <span className={`size-2.5 rounded-full ${lastWebhook ? 'bg-emerald-500' : 'bg-amber-500 animate-pulse'}`} />
@@ -326,13 +515,12 @@ export default function SettingsView({
                   Nội dung nhận: <span className="text-ink">{lastWebhook.rawPreview || '(trống)'}</span>
                 </p>
               ) : (
-                <p className="mt-1 text-subtle">
+                <p className="mt-1.5 text-subtle">
                   Sau khi cài MacroDroid bên dưới, hãy chạm vào hành động <b>Yêu cầu HTTP → Kiểm tra hành động</b> trên điện thoại để kiểm tra kết nối.
                 </p>
               )}
             </div>
 
-            {/* Copyable Webhook URL & Body */}
             <div className="space-y-3">
               <div>
                 <label className="mb-1 block text-xs font-bold text-ink">1. Webhook URL (Dán vào ô Nhập URL của Yêu cầu HTTP POST)</label>
@@ -386,9 +574,8 @@ export default function SettingsView({
               </div>
             </div>
 
-            {/* Step-by-step Xiaomi/Android checklist */}
-            <div className="rounded-xl bg-inset p-3.5 text-xs leading-relaxed text-subtle">
-              <p className="mb-1 font-bold text-ink">Lưu ý quan trọng trên điện thoại Android / Xiaomi:</p>
+            <div className="rounded-xl bg-inset p-4 text-xs leading-relaxed text-subtle">
+              <p className="mb-1.5 font-bold text-ink">Lưu ý quan trọng trên điện thoại Android / Xiaomi:</p>
               <ol className="list-decimal space-y-1 pl-4">
                 <li>
                   Vào <b>Cài đặt điện thoại → Ứng dụng → Quản lý ứng dụng → MacroDroid</b>: bật <b>Tự khởi chạy</b> và <b>Cho phép cài đặt bị hạn chế</b> (nếu có).
@@ -401,19 +588,19 @@ export default function SettingsView({
                 </li>
               </ol>
             </div>
-          </div>
 
-          <button
-            type="button"
-            disabled={testingPing}
-            onClick={() => void handleSimulateWebhook()}
-            className="mt-5 flex h-11 w-full items-center justify-center gap-2 rounded-xl border border-brand bg-surface text-xs font-bold text-accent-ink transition hover:bg-tint disabled:opacity-50"
-          >
-            <CheckCircle2 className="size-4" />
-            {testingPing ? 'Đang gửi tín hiệu thử...' : 'Bắn thử tín hiệu +60.000đ & phát loa kiểm tra'}
-          </button>
+            <button
+              type="button"
+              disabled={testingPing}
+              onClick={() => void handleSimulateWebhook()}
+              className="flex h-11 w-full items-center justify-center gap-2 rounded-xl border border-brand bg-surface text-xs font-bold text-accent-ink transition hover:bg-tint disabled:opacity-50"
+            >
+              <CheckCircle2 className="size-4" />
+              {testingPing ? 'Đang gửi tín hiệu thử...' : 'Bắn thử tín hiệu +60.000đ & phát loa kiểm tra'}
+            </button>
+          </div>
         </div>
-      </div>
+      )}
     </section>
   )
 }

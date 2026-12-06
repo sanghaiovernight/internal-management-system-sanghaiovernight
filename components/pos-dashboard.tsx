@@ -11,7 +11,7 @@ import { parseTransactionItems } from '@/lib/transaction-items'
 import InventoryManager from './inventory-manager'
 import ActivityLog from './activity-log'
 import InvoicesView from './invoices-view'
-import SettingsView from './settings-view'
+import SettingsView, { type SettingsTab } from './settings-view'
 import ReceiptPrinter, { type ReceiptPrinterHandle } from './receipt-printer'
 import { useReceiptSettings, useOrders } from '@/lib/hooks/use-receipts'
 import { normalizeOrder } from '@/lib/receipts'
@@ -42,6 +42,7 @@ const formatCashInput = (value: string) => {
 export function PosDashboard() {
   const [activeTab, setActiveTab] = useState<'pos' | 'inventory' | 'reports' | 'invoices' | 'activity' | 'settings'>('pos')
   const [inventoryTabRequest, setInventoryTabRequest] = useState<{ tab: 'stock' | 'receiving' | 'audit'; seq: number } | null>(null)
+  const [settingsTabRequest, setSettingsTabRequest] = useState<{ tab: SettingsTab; seq: number } | null>(null)
   const receiptConfig = useReceiptSettings()
   const invoices = useOrders()
   const printer = useRef<ReceiptPrinterHandle>(null)
@@ -279,7 +280,7 @@ export function PosDashboard() {
       void invoices.remember(order)
       if (printRequested) {
         try { await printer.current?.print(order,order.receipt_settings ?? receiptConfig.settings) }
-        catch { showToast({ title: 'Đã thanh toán, chưa in được', description: 'Hóa đơn đã lưu. Bạn có thể in lại trong Hóa đơn & Mẫu in.', error: true }) }
+        catch { showToast({ title: 'Đã thanh toán, chưa in được', description: 'Hóa đơn đã lưu. Bạn có thể in lại trong mục Hóa đơn.', error: true }) }
       }
     } catch (error) {
       showToast({ title: 'Thanh toán thất bại', description: error instanceof Error ? error.message : 'Không xác định', error: true })
@@ -326,7 +327,7 @@ export function PosDashboard() {
 
       <div className="mx-auto max-w-[1500px] px-5 py-5 lg:px-8">
         <nav className="mb-6 flex w-full flex-wrap gap-1 rounded-xl border border-line bg-surface p-1.5 shadow-sm">
-          {([['pos', 'POS', CreditCard], ['inventory', 'Kho hàng', Package], ['reports', 'Báo cáo', BarChart3], ['invoices', 'Hóa đơn & Mẫu in', ReceiptText], ['activity', 'Nhật ký hoạt động', ReceiptText], ['settings', 'Cài đặt', Settings]] as const).map(([key, label, Icon]) => <button key={key} onClick={() => setActiveTab(key)} className={`flex items-center gap-2 rounded-lg px-3 py-2.5 text-sm font-semibold transition ${activeTab === key ? 'bg-brand text-white hover:bg-brand-hover shadow-sm' : 'text-subtle hover:bg-inset '}`}><Icon />{label}</button>)}
+          {([['pos', 'POS', CreditCard], ['inventory', 'Kho hàng', Package], ['reports', 'Báo cáo', BarChart3], ['invoices', 'Hóa đơn', ReceiptText], ['activity', 'Nhật ký hoạt động', ReceiptText], ['settings', 'Cài đặt', Settings]] as const).map(([key, label, Icon]) => <button key={key} onClick={() => setActiveTab(key)} className={`flex items-center gap-2 rounded-lg px-3 py-2.5 text-sm font-semibold transition ${activeTab === key ? 'bg-brand text-white hover:bg-brand-hover shadow-sm' : 'text-subtle hover:bg-inset '}`}><Icon />{label}</button>)}
           <SessionLock disabled={paying}/>
         </nav>
 
@@ -338,17 +339,17 @@ export function PosDashboard() {
         </div>}
 
         {activeTab === 'activity' && <ActivityLog orders={invoices.orders} ordersError={!!invoices.error} onRetryOrders={() => void invoices.retry()} />}
-        {activeTab === 'invoices' && <InvoicesView onAdjusted={(order,rows)=>{applyInventoryChange(inventoryProducts.map((product)=>{const row=rows.find((item)=>item.id===product.id);return row?{...product,stock:Number(row.stock),costPrice:Number(row.cost_price),cost:Number(row.cost_price)}:product}));void invoices.remember(order);setTransactions((current)=>order.status==='voided'?current.filter((item)=>item.code!==order.receipt_no&&item.code!==order.transaction_code):current.map((item)=>(item.code===order.receipt_no||item.code===order.transaction_code)?{...item,total:order.total,soldItems:order.items.map((line)=>({name:line.name,quantity:line.quantity}))}:item))}} settings={receiptConfig.settings} pending={receiptConfig.pending} offline={receiptConfig.offline} orders={invoices.orders} loading={invoices.isLoading} ordersError={!!invoices.error} onRetry={() => void invoices.retry()} onSave={receiptConfig.save} onPrint={async(order,settings)=>{await printer.current?.print(order,settings)}} />}
+        {activeTab === 'invoices' && <InvoicesView onAdjusted={(order,rows)=>{applyInventoryChange(inventoryProducts.map((product)=>{const row=rows.find((item)=>item.id===product.id);return row?{...product,stock:Number(row.stock),costPrice:Number(row.cost_price),cost:Number(row.cost_price)}:product}));void invoices.remember(order);setTransactions((current)=>order.status==='voided'?current.filter((item)=>item.code!==order.receipt_no&&item.code!==order.transaction_code):current.map((item)=>(item.code===order.receipt_no||item.code===order.transaction_code)?{...item,total:order.total,soldItems:order.items.map((line)=>({name:line.name,quantity:line.quantity}))}:item))}} settings={receiptConfig.settings} orders={invoices.orders} loading={invoices.isLoading} ordersError={!!invoices.error} onRetry={() => void invoices.retry()} onPrint={async(order,settings)=>{await printer.current?.print(order,settings)}} />}
         {activeTab === 'inventory' && <InventoryManager products={inventoryProducts} onChange={applyInventoryChange} categories={categoryLabels} onCreateCategory={createCategory} onDeleteCategory={removeCategory} onReceived={() => { void refreshExpenses() }} requestedTab={inventoryTabRequest} />}
         {activeTab === 'reports' && <div className="min-w-0 reports-layout"><ReportsView categories={categoryLabels} transactions={transactions} products={inventoryProducts} expenses={expenses} onExpenseAdded={addExpense} onDeleteExpense={removeExpense} onOpenInventory={() => { setInventoryTabRequest((current) => ({ tab: 'receiving', seq: (current?.seq ?? 0) + 1 })); setActiveTab('inventory') }} /></div>}
-        {activeTab === 'settings' && <SettingsView settings={receiptConfig.settings} pending={receiptConfig.pending} offline={receiptConfig.offline} onSave={receiptConfig.save} />}
+        {activeTab === 'settings' && <SettingsView settings={receiptConfig.settings} pending={receiptConfig.pending} offline={receiptConfig.offline} onSave={receiptConfig.save} onPrint={async (order, settings) => { await printer.current?.print(order, settings) }} requestedTab={settingsTabRequest} />}
       </div>
 
       {activeTab === 'pos' && <><div className="fixed inset-x-0 bottom-0 z-40 flex items-center justify-between gap-2 border-t border-line bg-surface p-3 shadow-2xl md:hidden"><div className="flex min-w-0 items-center gap-2"><div className="relative"><ShoppingBag className="size-5 text-accent-ink" /><span className="absolute -right-2 -top-2 min-w-4 rounded-full bg-brand px-1 text-center text-[10px] font-bold text-white">{safeCart.reduce((sum, line) => sum + line.quantity, 0)}</span></div><strong className="truncate text-base text-price">{money(total)}</strong><button type="button" onClick={() => { if (cartTabs.length < 3) { setCartTabs((tabs) => [...tabs, []]); setCart([]); setActiveCartTab(cartTabs.length) } }} className="rounded-md bg-tint px-2 py-1 text-xs font-bold text-accent-ink">Đơn {Math.min(cartTabs.length + 1, 3)} +</button></div><div className="flex shrink-0 gap-2"><button type="button" onClick={() => setCartSheetOpen(true)} className="rounded-lg border border-line px-3 py-2 text-xs font-semibold text-accent-ink">Xem giỏ</button><button type="button" disabled={!canCheckout} onClick={openCheckout} className="rounded-lg bg-brand px-3 py-2 text-xs font-semibold text-white disabled:opacity-50">Thanh toán</button></div></div>{cartSheetOpen && <div className="fixed inset-0 z-50 bg-black/40 md:hidden" onClick={() => setCartSheetOpen(false)}><div className="absolute inset-x-0 bottom-0 max-h-[75vh] overflow-y-auto" onClick={(event) => event.stopPropagation()}><CartPanel checkoutDisabled={!canCheckout} checkoutProblem={safeCart.length ? checkoutProblem : null} cart={safeCart} subtotal={subtotal} discount={discount} setDiscount={setDiscount} discountOpen={discountOpen} setDiscountOpen={setDiscountOpen} cartTabs={cartTabs} setCartTabs={setCartTabs} activeCartTab={activeCartTab} setActiveCartTab={(index) => { setCartTabs((tabs) => tabs.map((tab, i) => i === activeCartTab ? cart : tab)); setCart(Array.isArray(cartTabs[index]) ? cartTabs[index] : []); setActiveCartTab(index) }} setCart={setCart} updateQuantity={updateQuantity} expandedNoteId={expandedNoteId} onToggleNote={(id) => setExpandedNoteId((current) => current === id ? null : id)} onNoteChange={(id, note) => setCart((current) => current.map((line) => line.id === id ? { ...line, note } : line))} onCheckout={() => { setCartSheetOpen(false); openCheckout() }} mobile /></div></div>}</>}
 
       {cameraOpen && activeTab === 'pos' && <CameraScanner onScan={scanProduct} onClose={() => setCameraOpen(false)} />}
       <ReceiptPrinter ref={printer} />
-      {paymentOpen && <PaymentModal autoPrint={receiptConfig.settings.auto_print} receiptSettings={receiptConfig.settings} onSaveSettings={receiptConfig.save} onOpenSettings={() => { setPaymentOpen(false); setActiveTab('settings') }} disabled={!canCheckout} busy={paying} items={safeCart} subtotal={total} method={paymentMethod} setMethod={setPaymentMethod} received={received} cashReceived={cashReceived} setCashReceived={(value) => setCashReceived(formatCashInput(value))} change={change} suggestions={suggestions} billCode={billCode} onClose={() => { if (!paying) setPaymentOpen(false) }} onComplete={completePayment} />}
+      {paymentOpen && <PaymentModal autoPrint={receiptConfig.settings.auto_print} receiptSettings={receiptConfig.settings} onSaveSettings={receiptConfig.save} onOpenSettings={() => { setSettingsTabRequest((current) => ({ tab: 'bank', seq: (current?.seq ?? 0) + 1 })); setPaymentOpen(false); setActiveTab('settings') }} disabled={!canCheckout} busy={paying} items={safeCart} subtotal={total} method={paymentMethod} setMethod={setPaymentMethod} received={received} cashReceived={cashReceived} setCashReceived={(value) => setCashReceived(formatCashInput(value))} change={change} suggestions={suggestions} billCode={billCode} onClose={() => { if (!paying) setPaymentOpen(false) }} onComplete={completePayment} />}
     </main>
   )
 }

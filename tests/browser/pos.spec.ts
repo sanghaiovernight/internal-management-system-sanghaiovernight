@@ -481,8 +481,12 @@ async function printSpy(page:Page) {
   await page.addInitScript(()=>{(window as any).__prints=[];window.print=()=>{(window as any).__prints.push(document.getElementById('receipt-print-area')?.textContent)}})
 }
 async function designer(page:Page) {
-  await page.getByRole('button',{name:'Hóa đơn & Mẫu in',exact:true}).click()
+  await page.getByRole('button',{name:'Cài đặt',exact:true}).click()
   await page.getByRole('button',{name:'Thiết kế mẫu in',exact:true}).click()
+}
+async function bankSettings(page:Page) {
+  await page.getByRole('button',{name:'Cài đặt',exact:true}).click()
+  await page.getByRole('button',{name:'Tài khoản & VietQR',exact:true}).click()
 }
 
 test('custom confirmation supports cancel, Escape, backdrop, focus and performs no native popup',async({page})=>{
@@ -550,7 +554,7 @@ test('checkout-and-print persists the bill first; history searches, details and 
  await actions.getByRole('button',{name:'Thanh toán & In hóa đơn',exact:true}).click()
  await expect.poll(()=>page.evaluate(()=>(window as any).__prints.length)).toBe(1)
  expect(payments).toHaveLength(1)
- await page.getByRole('button',{name:'Hóa đơn & Mẫu in',exact:true}).click()
+ await page.getByRole('button',{name:'Hóa đơn',exact:true}).click()
  await page.getByLabel('Tìm hóa đơn',{exact:true}).fill(initialProduct.name)
  await page.getByRole('button',{name:new RegExp(results[0].receipt_no)}).click()
  await expect(page.getByRole('article',{name:`Hóa đơn ${results[0].receipt_no}`})).toContainText('35.000')
@@ -590,7 +594,7 @@ test('print failure after successful payment never charges again or claims payme
  await expect(page.getByRole('status').filter({hasText:'Đã thanh toán, chưa in được'})).toBeVisible()
  expect(payments).toHaveLength(1)
  await expect(page.getByRole('dialog',{name:'Thanh toán đơn hàng'})).toHaveCount(0)
- await page.getByRole('button',{name:'Hóa đơn & Mẫu in',exact:true}).click()
+ await page.getByRole('button',{name:'Hóa đơn',exact:true}).click()
  await expect(page.getByRole('button',{name:new RegExp(results[0].receipt_no)})).toBeVisible()
 })
 
@@ -599,11 +603,24 @@ test('QR toggle uses configured bank and bill amount; disabled QR never prints a
  await fixture(page);await designer(page)
  const preview=page.getByLabel('Xem trước mẫu hóa đơn')
  await expect(preview.getByRole('img',{name:'QR chuyển khoản'})).toHaveCount(0)
+ await bankSettings(page)
  await page.getByLabel('Tên Ngân hàng (Mã viết tắt, VD: MB, VCB)',{exact:true}).fill('MB')
  await page.getByLabel('Số tài khoản',{exact:true}).fill('12345678')
  await page.getByLabel('Tên chủ tài khoản',{exact:true}).fill('TEST ONLY')
+ await designer(page)
+ const qrRequests:string[]=[]
+ const payload='00020101021238540010A00000072701240006970422011000123456780208QRIBFTTA53037045405650005802VN62100806IN-THU6304ABCD'
+ const matrix=new QRCodeWriter().encode(payload,BarcodeFormat.QR_CODE,0,0,new Map())
+ let modules=''
+ for(let y=0;y<matrix.getHeight();y++)for(let x=0;x<matrix.getWidth();x++)if(matrix.get(x,y))modules+=`<rect x="${x}" y="${y}" width="1" height="1"/>`
+ const sourceSvg=`<svg xmlns="http://www.w3.org/2000/svg" width="490" height="490" viewBox="0 0 ${matrix.getWidth()} ${matrix.getHeight()}"><rect width="100%" height="100%" fill="white"/><g fill="black">${modules}</g></svg>`
+ await page.route('https://img.vietqr.io/image/**',async route=>{
+  qrRequests.push(route.request().url())
+  await route.fulfill({contentType:'image/svg+xml',headers:{'access-control-allow-origin':'*'},body:sourceSvg})
+ })
  await page.getByLabel('Hiển thị mã QR chuyển khoản trên bill',{exact:true}).check()
- await expect(preview.getByRole('img',{name:'QR chuyển khoản'})).toHaveAttribute('src',/MB-12345678.*amount=65000.*IN-THU/)
+ await expect(preview.getByRole('img',{name:'QR chuyển khoản'})).toHaveAttribute('src',/^data:image\/svg\+xml/)
+ expect(qrRequests.some(url=>/MB-12345678.*amount=65000.*IN-THU/.test(url))).toBe(true)
  await page.getByLabel('Hiển thị mã QR chuyển khoản trên bill',{exact:true}).uncheck()
  await expect(preview.getByRole('img',{name:'QR chuyển khoản'})).toHaveCount(0)
 })
@@ -619,7 +636,7 @@ test('invoice history decodes legacy JSON, uses a detail modal and leaves Report
  await page.reload()
  await page.getByRole('button',{name:'Báo cáo',exact:true}).click()
  await expect(page.getByText('Lịch sử giao dịch',{exact:true})).toHaveCount(0)
- await page.getByRole('button',{name:'Hóa đơn & Mẫu in',exact:true}).click()
+ await page.getByRole('button',{name:'Hóa đơn',exact:true}).click()
  const bill=page.getByRole('button',{name:new RegExp(results[0].receipt_no)})
  await expect(bill).toContainText(initialProduct.name)
  await expect(bill).not.toContainText('"quantity"')
@@ -641,9 +658,11 @@ test('designer bank fields persist and generate the actual paid bill QR without 
  await designer(page)
  await page.getByLabel('Hiển thị mã QR chuyển khoản trên bill',{exact:true}).check()
  await expect(page.getByText(/Vui lòng nhập đủ mã ngân hàng/)).toBeVisible()
+ await bankSettings(page)
  await page.getByLabel('Tên Ngân hàng (Mã viết tắt, VD: MB, VCB)',{exact:true}).fill('VCB')
  await page.getByLabel('Số tài khoản',{exact:true}).fill('987654321')
  await page.getByLabel('Tên chủ tài khoản',{exact:true}).fill('TEST OWNER')
+ await designer(page)
  await expect(page.getByText(/Vui lòng nhập đủ mã ngân hàng/)).toHaveCount(0)
  await page.getByRole('button',{name:'Lưu mẫu hóa đơn',exact:true}).click()
  await expect(page.getByRole('status').filter({hasText:'Đã lưu mẫu hóa đơn lên máy chủ'})).toBeVisible()
@@ -658,7 +677,7 @@ test('designer bank fields persist and generate the actual paid bill QR without 
  expect(qr.searchParams.get('amount')).toBe('35000')
  expect(qr.searchParams.get('addInfo')).toBe(results[0].receipt_no)
  expect(qr.searchParams.get('accountName')).toBe('TEST OWNER')
- await page.reload();await designer(page)
+ await page.reload();await bankSettings(page)
  await expect(page.getByLabel('Số tài khoản',{exact:true})).toHaveValue('987654321')
 })
 
@@ -670,7 +689,7 @@ async function buyTwo(page:Page,options:Parameters<typeof fixture>[1]={}) {
  await page.getByLabel('Tiền khách đưa').fill('100000')
  await page.getByRole('button',{name:'Chỉ thanh toán, không in',exact:true}).click()
  await expect(page.getByRole('status').filter({hasText:'Thanh toán thành công'})).toBeVisible()
- await page.getByRole('button',{name:'Hóa đơn & Mẫu in',exact:true}).click()
+ await page.getByRole('button',{name:'Hóa đơn',exact:true}).click()
  await page.getByRole('button',{name:new RegExp(data.results[0].receipt_no)}).click()
  return data
 }
@@ -838,15 +857,16 @@ for(const width of [58,80])test(`thermal receipt always uses K80 with saved K${w
  let modules=''
  for(let y=0;y<matrix.getHeight();y++)for(let x=0;x<matrix.getWidth();x++)if(matrix.get(x,y))modules+=`<rect x="${x}" y="${y}" width="1" height="1"/>`
  const sourceSvg=`<svg xmlns="http://www.w3.org/2000/svg" width="490" height="490" viewBox="0 0 ${matrix.getWidth()} ${matrix.getHeight()}"><rect width="100%" height="100%" fill="white"/><g fill="black">${modules}</g><text x="50%" y="50%" font-size="2" fill="red">V</text></svg>`
+ await bankSettings(page)
+ await page.getByLabel('Tên Ngân hàng (Mã viết tắt, VD: MB, VCB)',{exact:true}).fill('MB')
+ await page.getByLabel('Số tài khoản',{exact:true}).fill('00123456')
+ await page.getByLabel('Tên chủ tài khoản',{exact:true}).fill('TEST OWNER')
+ await designer(page)
  await page.route('https://img.vietqr.io/image/**',async route=>{
   qrRequests.push(route.request().url())
   await route.fulfill({contentType:'image/svg+xml',headers:{'access-control-allow-origin':'*'},body:sourceSvg})
  })
- await designer(page)
  await expect(page.getByLabel('Khổ giấy',{exact:true})).toHaveCount(0)
- await page.getByLabel('Tên Ngân hàng (Mã viết tắt, VD: MB, VCB)',{exact:true}).fill('MB')
- await page.getByLabel('Số tài khoản',{exact:true}).fill('00123456')
- await page.getByLabel('Tên chủ tài khoản',{exact:true}).fill('TEST OWNER')
  await page.getByLabel('Hiển thị mã QR chuyển khoản trên bill',{exact:true}).check()
  const preview=page.getByLabel('Xem trước mẫu hóa đơn').locator('article')
  async function checkDesign(receipt:ReturnType<Page['locator']>){
@@ -889,7 +909,7 @@ for(const width of [58,80])test(`thermal receipt always uses K80 with saved K${w
  await page.getByRole('button',{name:'Chỉ thanh toán, không in',exact:true}).click()
  await expect(page.getByRole('status').filter({hasText:'Thanh toán thành công'})).toBeVisible()
  expect(results[0].qr_url).toContain('-compact2.png') // Simulate existing server-side snapshots.
- await page.getByRole('button',{name:'Hóa đơn & Mẫu in',exact:true}).click()
+ await page.getByRole('button',{name:'Hóa đơn',exact:true}).click()
  await page.getByRole('button',{name:new RegExp(results[0].receipt_no)}).click()
  await page.getByRole('button',{name:'In lại hóa đơn',exact:true}).click()
  await expect.poll(()=>page.evaluate(()=>(window as any).__prints.length)).toBe(1)
@@ -933,7 +953,7 @@ test('search icons stay centered inside their own inputs when category filters w
 })
 test('invoice date and search filters stack at full width on mobile and form two columns on larger screens',async({page})=>{
  await fixture(page)
- await page.getByRole('button',{name:'Hóa đơn & Mẫu in',exact:true}).click()
+ await page.getByRole('button',{name:'Hóa đơn',exact:true}).click()
  for(const width of [320,393,430,640,768,1280]){
   await page.setViewportSize({width,height:900})
   const date=page.getByRole('textbox',{name:'Ngày thanh toán',exact:true}),search=page.getByRole('textbox',{name:'Tìm hóa đơn',exact:true})
@@ -1187,11 +1207,11 @@ for(const mode of ['light','dark'])test(`theme ${mode} covers every tab, portal,
  await page.getByRole('button',{name:'Báo cáo',exact:true}).click()
  for(const panel of await page.locator('section').all())await background(panel)
  await page.getByRole('button',{name:'Nhật ký hoạt động',exact:true}).click();await background(page.locator('ol li').first())
- await page.getByRole('button',{name:'Hóa đơn & Mẫu in',exact:true}).click();await background(page.getByLabel('Tìm hóa đơn'),field)
+ await page.getByRole('button',{name:'Hóa đơn',exact:true}).click();await background(page.getByLabel('Tìm hóa đơn'),field)
  await page.getByRole('button',{name:new RegExp(results[0].receipt_no)}).click();await background(page.getByRole('dialog'))
  await page.getByRole('button',{name:'Sửa / Trả hàng',exact:true}).click();await background(page.getByRole('dialog'));await background(page.getByRole('spinbutton'),field)
  await page.getByRole('button',{name:'Đóng',exact:true}).click();await page.getByRole('button',{name:'Đóng chi tiết hóa đơn',exact:true}).click()
- await page.getByRole('button',{name:'Thiết kế mẫu in',exact:true}).click();await background(page.getByLabel('Tên cửa hàng',{exact:true}),field)
+ await designer(page);await background(page.getByLabel('Tên cửa hàng',{exact:true}),field)
  const receipt=page.getByLabel('Xem trước mẫu hóa đơn').locator('article')
  await background(receipt,'rgb(255, 255, 255)');await expect(receipt).toHaveCSS('color','rgb(0, 0, 0)')
  expect(await receipt.locator('*').evaluateAll(elements=>elements.every(el=>getComputedStyle(el).color==='rgb(0, 0, 0)'))).toBe(true)

@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react'
 import useSWR from 'swr'
-import { Minus, Plus, Search, ShoppingBag, Package, BarChart3, BarChartBig, PieChart, CreditCard, Banknote, Trash2, X, ChevronDown, ReceiptText, AlertTriangle, CircleDollarSign, Users, TrendingUp, Pencil, Sun, Moon, CheckCircle2, AlertCircle, Volume2, Smartphone, Copy } from 'lucide-react'
+import { Minus, Plus, Search, ShoppingBag, Package, BarChart3, BarChartBig, PieChart, CreditCard, Banknote, Trash2, X, ChevronDown, ReceiptText, AlertTriangle, CircleDollarSign, Users, TrendingUp, Pencil, Sun, Moon, CheckCircle2, AlertCircle, Settings } from 'lucide-react'
 
 import { Button } from '@/components/ui/button'
 import { getSupabaseClient } from '@/lib/supabase/client'
@@ -11,6 +11,7 @@ import { parseTransactionItems } from '@/lib/transaction-items'
 import InventoryManager from './inventory-manager'
 import ActivityLog from './activity-log'
 import InvoicesView from './invoices-view'
+import SettingsView from './settings-view'
 import ReceiptPrinter, { type ReceiptPrinterHandle } from './receipt-printer'
 import { useReceiptSettings, useOrders } from '@/lib/hooks/use-receipts'
 import { normalizeOrder } from '@/lib/receipts'
@@ -39,7 +40,7 @@ const formatCashInput = (value: string) => {
 }
 
 export function PosDashboard() {
-  const [activeTab, setActiveTab] = useState<'pos' | 'inventory' | 'reports' | 'invoices' | 'activity'>('pos')
+  const [activeTab, setActiveTab] = useState<'pos' | 'inventory' | 'reports' | 'invoices' | 'activity' | 'settings'>('pos')
   const [inventoryTabRequest, setInventoryTabRequest] = useState<{ tab: 'stock' | 'receiving' | 'audit'; seq: number } | null>(null)
   const receiptConfig = useReceiptSettings()
   const invoices = useOrders()
@@ -325,7 +326,7 @@ export function PosDashboard() {
 
       <div className="mx-auto max-w-[1500px] px-5 py-5 lg:px-8">
         <nav className="mb-6 flex w-full flex-wrap gap-1 rounded-xl border border-line bg-surface p-1.5 shadow-sm">
-          {([['pos', 'POS', CreditCard], ['inventory', 'Kho hàng', Package], ['reports', 'Báo cáo', BarChart3], ['invoices', 'Hóa đơn & Mẫu in', ReceiptText], ['activity', 'Nhật ký hoạt động', ReceiptText]] as const).map(([key, label, Icon]) => <button key={key} onClick={() => setActiveTab(key)} className={`flex items-center gap-2 rounded-lg px-3 py-2.5 text-sm font-semibold transition ${activeTab === key ? 'bg-brand text-white hover:bg-brand-hover shadow-sm' : 'text-subtle hover:bg-inset '}`}><Icon />{label}</button>)}
+          {([['pos', 'POS', CreditCard], ['inventory', 'Kho hàng', Package], ['reports', 'Báo cáo', BarChart3], ['invoices', 'Hóa đơn & Mẫu in', ReceiptText], ['activity', 'Nhật ký hoạt động', ReceiptText], ['settings', 'Cài đặt', Settings]] as const).map(([key, label, Icon]) => <button key={key} onClick={() => setActiveTab(key)} className={`flex items-center gap-2 rounded-lg px-3 py-2.5 text-sm font-semibold transition ${activeTab === key ? 'bg-brand text-white hover:bg-brand-hover shadow-sm' : 'text-subtle hover:bg-inset '}`}><Icon />{label}</button>)}
           <SessionLock disabled={paying}/>
         </nav>
 
@@ -340,13 +341,14 @@ export function PosDashboard() {
         {activeTab === 'invoices' && <InvoicesView onAdjusted={(order,rows)=>{applyInventoryChange(inventoryProducts.map((product)=>{const row=rows.find((item)=>item.id===product.id);return row?{...product,stock:Number(row.stock),costPrice:Number(row.cost_price),cost:Number(row.cost_price)}:product}));void invoices.remember(order);setTransactions((current)=>order.status==='voided'?current.filter((item)=>item.code!==order.receipt_no&&item.code!==order.transaction_code):current.map((item)=>(item.code===order.receipt_no||item.code===order.transaction_code)?{...item,total:order.total,soldItems:order.items.map((line)=>({name:line.name,quantity:line.quantity}))}:item))}} settings={receiptConfig.settings} pending={receiptConfig.pending} offline={receiptConfig.offline} orders={invoices.orders} loading={invoices.isLoading} ordersError={!!invoices.error} onRetry={() => void invoices.retry()} onSave={receiptConfig.save} onPrint={async(order,settings)=>{await printer.current?.print(order,settings)}} />}
         {activeTab === 'inventory' && <InventoryManager products={inventoryProducts} onChange={applyInventoryChange} categories={categoryLabels} onCreateCategory={createCategory} onDeleteCategory={removeCategory} onReceived={() => { void refreshExpenses() }} requestedTab={inventoryTabRequest} />}
         {activeTab === 'reports' && <div className="min-w-0 reports-layout"><ReportsView categories={categoryLabels} transactions={transactions} products={inventoryProducts} expenses={expenses} onExpenseAdded={addExpense} onDeleteExpense={removeExpense} onOpenInventory={() => { setInventoryTabRequest((current) => ({ tab: 'receiving', seq: (current?.seq ?? 0) + 1 })); setActiveTab('inventory') }} /></div>}
+        {activeTab === 'settings' && <SettingsView settings={receiptConfig.settings} pending={receiptConfig.pending} offline={receiptConfig.offline} onSave={receiptConfig.save} />}
       </div>
 
       {activeTab === 'pos' && <><div className="fixed inset-x-0 bottom-0 z-40 flex items-center justify-between gap-2 border-t border-line bg-surface p-3 shadow-2xl md:hidden"><div className="flex min-w-0 items-center gap-2"><div className="relative"><ShoppingBag className="size-5 text-accent-ink" /><span className="absolute -right-2 -top-2 min-w-4 rounded-full bg-brand px-1 text-center text-[10px] font-bold text-white">{safeCart.reduce((sum, line) => sum + line.quantity, 0)}</span></div><strong className="truncate text-base text-price">{money(total)}</strong><button type="button" onClick={() => { if (cartTabs.length < 3) { setCartTabs((tabs) => [...tabs, []]); setCart([]); setActiveCartTab(cartTabs.length) } }} className="rounded-md bg-tint px-2 py-1 text-xs font-bold text-accent-ink">Đơn {Math.min(cartTabs.length + 1, 3)} +</button></div><div className="flex shrink-0 gap-2"><button type="button" onClick={() => setCartSheetOpen(true)} className="rounded-lg border border-line px-3 py-2 text-xs font-semibold text-accent-ink">Xem giỏ</button><button type="button" disabled={!canCheckout} onClick={openCheckout} className="rounded-lg bg-brand px-3 py-2 text-xs font-semibold text-white disabled:opacity-50">Thanh toán</button></div></div>{cartSheetOpen && <div className="fixed inset-0 z-50 bg-black/40 md:hidden" onClick={() => setCartSheetOpen(false)}><div className="absolute inset-x-0 bottom-0 max-h-[75vh] overflow-y-auto" onClick={(event) => event.stopPropagation()}><CartPanel checkoutDisabled={!canCheckout} checkoutProblem={safeCart.length ? checkoutProblem : null} cart={safeCart} subtotal={subtotal} discount={discount} setDiscount={setDiscount} discountOpen={discountOpen} setDiscountOpen={setDiscountOpen} cartTabs={cartTabs} setCartTabs={setCartTabs} activeCartTab={activeCartTab} setActiveCartTab={(index) => { setCartTabs((tabs) => tabs.map((tab, i) => i === activeCartTab ? cart : tab)); setCart(Array.isArray(cartTabs[index]) ? cartTabs[index] : []); setActiveCartTab(index) }} setCart={setCart} updateQuantity={updateQuantity} expandedNoteId={expandedNoteId} onToggleNote={(id) => setExpandedNoteId((current) => current === id ? null : id)} onNoteChange={(id, note) => setCart((current) => current.map((line) => line.id === id ? { ...line, note } : line))} onCheckout={() => { setCartSheetOpen(false); openCheckout() }} mobile /></div></div>}</>}
 
       {cameraOpen && activeTab === 'pos' && <CameraScanner onScan={scanProduct} onClose={() => setCameraOpen(false)} />}
       <ReceiptPrinter ref={printer} />
-      {paymentOpen && <PaymentModal autoPrint={receiptConfig.settings.auto_print} receiptSettings={receiptConfig.settings} onSaveSettings={receiptConfig.save} disabled={!canCheckout} busy={paying} items={safeCart} subtotal={total} method={paymentMethod} setMethod={setPaymentMethod} received={received} cashReceived={cashReceived} setCashReceived={(value) => setCashReceived(formatCashInput(value))} change={change} suggestions={suggestions} billCode={billCode} onClose={() => { if (!paying) setPaymentOpen(false) }} onComplete={completePayment} />}
+      {paymentOpen && <PaymentModal autoPrint={receiptConfig.settings.auto_print} receiptSettings={receiptConfig.settings} onSaveSettings={receiptConfig.save} onOpenSettings={() => { setPaymentOpen(false); setActiveTab('settings') }} disabled={!canCheckout} busy={paying} items={safeCart} subtotal={total} method={paymentMethod} setMethod={setPaymentMethod} received={received} cashReceived={cashReceived} setCashReceived={(value) => setCashReceived(formatCashInput(value))} change={change} suggestions={suggestions} billCode={billCode} onClose={() => { if (!paying) setPaymentOpen(false) }} onComplete={completePayment} />}
     </main>
   )
 }
@@ -437,20 +439,9 @@ function makeClientTransferCode() {
   return `SH${Array.from(bytes, (b) => TRANSFER_CODE_CHARS[b % TRANSFER_CODE_CHARS.length]).join('')}`
 }
 
-function PaymentModal({ autoPrint, receiptSettings, onSaveSettings, disabled, busy, items, subtotal, method, setMethod, received, cashReceived, setCashReceived, change, suggestions, billCode, onClose, onComplete }: { autoPrint: boolean; receiptSettings: import('@/lib/receipts').ReceiptSettings; onSaveSettings: (settings: import('@/lib/receipts').ReceiptSettings) => Promise<boolean>; disabled: boolean; busy: boolean; items: { id?: string; name: string; quantity: number; price: number }[]; subtotal: number; method: 'cash' | 'transfer'; setMethod: (method: 'cash' | 'transfer') => void; received: number; cashReceived: string; setCashReceived: (value: string) => void; change: number; suggestions: number[]; billCode: string; onClose: () => void; onComplete: (printRequested: boolean, methodOverride?: 'cash' | 'transfer') => void }) {
-  const initialBank = resolveModalBank(receiptSettings)
+function PaymentModal({ autoPrint, receiptSettings, onSaveSettings, onOpenSettings, disabled, busy, items, subtotal, method, setMethod, received, cashReceived, setCashReceived, change, suggestions, billCode, onClose, onComplete }: { autoPrint: boolean; receiptSettings: import('@/lib/receipts').ReceiptSettings; onSaveSettings: (settings: import('@/lib/receipts').ReceiptSettings) => Promise<boolean>; onOpenSettings: () => void; disabled: boolean; busy: boolean; items: { id?: string; name: string; quantity: number; price: number }[]; subtotal: number; method: 'cash' | 'transfer'; setMethod: (method: 'cash' | 'transfer') => void; received: number; cashReceived: string; setCashReceived: (value: string) => void; change: number; suggestions: number[]; billCode: string; onClose: () => void; onComplete: (printRequested: boolean, methodOverride?: 'cash' | 'transfer') => void }) {
+  const resolvedBank = resolveModalBank(receiptSettings)
   const [qrExpanded, setQrExpanded] = useState(false)
-  const [bankOpen, setBankOpen] = useState(false)
-  const [androidSetupOpen, setAndroidSetupOpen] = useState(false)
-  const [webhookSetupUrl, setWebhookSetupUrl] = useState('')
-  const [lastWebhookInfo, setLastWebhookInfo] = useState<{ receivedAt: string; rawPreview: string; matched: boolean; amount: number | null; codes: string[] } | null>(null)
-  const [copiedWebhook, setCopiedWebhook] = useState(false)
-  const [copiedBody, setCopiedBody] = useState(false)
-  const [simulating, setSimulating] = useState(false)
-  const [savingBank, setSavingBank] = useState(false)
-  const [bankId, setBankId] = useState<string>(initialBank.bankId)
-  const [accountNo, setAccountNo] = useState<string>(initialBank.accountNo)
-  const [accountName, setAccountName] = useState<string>(initialBank.accountName)
   const [transferCode] = useState<string>(() => makeClientTransferCode())
   const [openedAtMs] = useState<number>(() => Date.now())
   const [verifiedAmount, setVerifiedAmount] = useState<number | null>(null)
@@ -465,25 +456,10 @@ function PaymentModal({ autoPrint, receiptSettings, onSaveSettings, disabled, bu
   }, [])
 
   useEffect(() => {
-    const resolved = resolveModalBank(receiptSettings)
-    setBankId(resolved.bankId)
-    setAccountNo(resolved.accountNo)
-    setAccountName(resolved.accountName)
     if (receiptSettings.bank_account?.trim() === '0339900010') {
-      void onSaveSettings({ ...receiptSettings, bank_name: 'VCB', bank_account: '9339900010', bank_owner: resolved.accountName || 'Dinh Chinh Thanh Sang' })
+      void onSaveSettings({ ...receiptSettings, bank_name: 'VCB', bank_account: '9339900010', bank_owner: resolvedBank.accountName || 'Dinh Chinh Thanh Sang' })
     }
   }, [receiptSettings.bank_name, receiptSettings.bank_account, receiptSettings.bank_owner])
-
-  useEffect(() => {
-    if (!androidSetupOpen) return
-    void fetch('/api/webhooks/vcb?setup=1', { cache: 'no-store' })
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
-        if (data?.webhookUrl) setWebhookSetupUrl(String(data.webhookUrl))
-        if (data?.lastWebhook) setLastWebhookInfo(data.lastWebhook)
-      })
-      .catch(() => {})
-  }, [androidSetupOpen])
 
   useEffect(() => {
     if (method !== 'transfer' || subtotal <= 0 || handledVerification.current) return
@@ -519,7 +495,6 @@ function PaymentModal({ autoPrint, receiptSettings, onSaveSettings, disabled, bu
       void fetch(`/api/webhooks/vcb?check=${encodeURIComponent(transferCode)}&amount=${requiredAmount}&since=${openedAtMs}`, { cache: 'no-store' })
         .then((res) => (res.ok ? res.json() : null))
         .then((data) => {
-          if (data?.lastWebhook) setLastWebhookInfo(data.lastWebhook)
           if (data?.verified && Number(data?.payment?.amount ?? 0) >= requiredAmount) {
             triggerVerified(Number(data.payment.amount))
           }
@@ -533,39 +508,9 @@ function PaymentModal({ autoPrint, receiptSettings, onSaveSettings, disabled, bu
     }
   }, [method, subtotal, transferCode, openedAtMs])
 
-  const saveBank = async () => {
-    if (!accountNo.trim() || savingBank) return
-    setSavingBank(true)
-    try {
-      const nextBank = bankId.trim().toUpperCase() || 'VCB'
-      await onSaveSettings({ ...receiptSettings, bank_name: nextBank, bank_account: accountNo.trim(), bank_owner: accountName.trim(), show_qr: accountName.trim() ? true : receiptSettings.show_qr })
-      try { localStorage.removeItem('vietqr-config') } catch {}
-      setBankId(nextBank)
-      setBankOpen(false)
-    } finally {
-      setSavingBank(false)
-    }
-  }
-
-  const simulateIncomingTransfer = async () => {
-    if (simulating || subtotal <= 0) return
-    primePaymentAudio()
-    setSimulating(true)
-    try {
-      await fetch('/api/webhooks/vcb', {
-        method: 'POST',
-        headers: { 'Content-Type': 'text/plain' },
-        body: `VCB Digibank Số dư TK VCB ${effectiveAccount || '9339900010'} +${Math.round(subtotal).toLocaleString('en-US')} VND. Ref ${transferCode} SangHai Overnight`,
-      })
-    } finally {
-      setSimulating(false)
-    }
-  }
-
-  const macroDroidBody = '{not_title} {notification}'
-  const effectiveBank = bankId.trim().toUpperCase() || 'VCB'
-  const effectiveAccount = accountNo.trim()
-  const effectiveOwner = accountName.trim()
+  const effectiveBank = resolvedBank.bankId.trim().toUpperCase() || 'VCB'
+  const effectiveAccount = resolvedBank.accountNo.trim()
+  const effectiveOwner = resolvedBank.accountName.trim()
   const storePrefix = (receiptSettings.store_name?.trim() || 'SangHai').replace(/\s+/g, ' ').slice(0, 18)
   const transferNote = `${transferCode} ${storePrefix}`.trim()
   const qrUrl = effectiveAccount ? `https://img.vietqr.io/image/${encodeURIComponent(effectiveBank)}-${encodeURIComponent(effectiveAccount)}-compact2.png?amount=${subtotal}&addInfo=${encodeURIComponent(transferNote)}&accountName=${encodeURIComponent(effectiveOwner)}` : null
@@ -625,46 +570,6 @@ function PaymentModal({ autoPrint, receiptSettings, onSaveSettings, disabled, bu
             <button onClick={() => setMethod('cash')} className={`flex items-center justify-center gap-2 rounded-lg py-2.5 text-sm font-bold ${method === 'cash' ? 'bg-surface text-price shadow-sm' : 'text-subtle'}`}><Banknote /> Tiền mặt</button>
             <button onClick={() => { primePaymentAudio(); setMethod('transfer') }} className={`flex items-center justify-center gap-2 rounded-lg py-2.5 text-sm font-bold ${method === 'transfer' ? 'bg-surface text-price shadow-sm' : 'text-subtle'}`}><CreditCard /> Chuyển khoản</button>
           </div>
-          {method === 'transfer' && (
-            <div className="mb-4 space-y-2">
-              <div className="flex flex-wrap gap-2">
-                <button type="button" disabled={!qrUrl} onClick={() => { primePaymentAudio(); setQrExpanded(true) }} className="flex-1 rounded-xl border border-line bg-success-soft px-3 py-2.5 text-sm font-bold text-price hover:bg-success-soft disabled:opacity-50">Hiện mã QR phóng to</button>
-                <button type="button" onClick={() => setBankOpen((value) => !value)} className="rounded-xl border border-line px-3 py-2 text-xs font-semibold text-subtle hover:bg-inset">Cấu hình TK</button>
-                <button type="button" onClick={() => { primePaymentAudio(); setAndroidSetupOpen((value) => !value) }} className="flex items-center gap-1 rounded-xl border border-line px-3 py-2 text-xs font-semibold text-subtle hover:bg-inset"><Smartphone className="size-3.5" />Loa tự động</button>
-              </div>
-              {bankOpen && (
-                <div className="grid gap-2 rounded-xl border border-line bg-inset p-3 sm:grid-cols-3">
-                  <input value={bankId} onChange={(event) => setBankId(event.target.value.toUpperCase())} placeholder="Mã NH: VCB, MB..." className="rounded-lg border px-2 py-2 text-xs" />
-                  <input value={accountNo} onChange={(event) => setAccountNo(event.target.value)} placeholder="Số tài khoản" className="rounded-lg border px-2 py-2 text-xs" />
-                  <input value={accountName} onChange={(event) => setAccountName(event.target.value)} placeholder="Tên chủ TK" className="rounded-lg border px-2 py-2 text-xs" />
-                  <button type="button" disabled={savingBank || !accountNo.trim()} onClick={() => void saveBank()} className="rounded-lg bg-brand px-3 py-2 text-xs font-semibold text-white disabled:opacity-50 sm:col-span-3">{savingBank ? 'Đang lưu...' : 'Lưu cấu hình'}</button>
-                </div>
-              )}
-              {androidSetupOpen && (
-                <div className="space-y-2 rounded-xl border border-line bg-inset p-3 text-xs">
-                  <div className="flex items-center justify-between gap-2">
-                    <p className="font-bold text-ink">Kết nối Android bắt thông báo VCB Digibank (0đ)</p>
-                    <button type="button" onClick={() => { primePaymentAudio(); announceVerifiedPayment(Math.max(subtotal, 60000)) }} className="inline-flex items-center gap-1 rounded-lg border border-line bg-surface px-2.5 py-1 font-semibold text-ink hover:bg-tint"><Volume2 className="size-3.5" />Thử loa</button>
-                  </div>
-                  <p className="text-subtle">1. Quyền đọc thông báo nằm ở <b>Cài đặt điện thoại → Quyền riêng tư / Bảo mật → Quyền đặc biệt → Quyền truy cập thông báo (Notification Access) → Bật MacroDroid</b> (không phải mục <i>Quyền ứng dụng → Thông báo</i>).<br />2. Vào <b>Yêu cầu HTTP (POST)</b> → dán đúng URL <code>...sanghaio.vercel.app...</code> bên dưới:<br />3. Tab <b>Nội dung</b>: chọn <code>text/plain</code>, dán <code>{macroDroidBody}</code> (có khoảng trắng ở giữa):</p>
-                  <div className="flex items-center gap-1.5">
-                    <input readOnly aria-label="Webhook URL cho Android" value={webhookSetupUrl || 'Đang tạo link bảo mật...'} className="min-w-0 flex-1 rounded-lg border border-line bg-surface px-2.5 py-1.5 font-mono text-[11px] text-ink" />
-                    <button type="button" disabled={!webhookSetupUrl} onClick={() => { void navigator.clipboard?.writeText(webhookSetupUrl); setCopiedWebhook(true); window.setTimeout(() => setCopiedWebhook(false), 2000) }} className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-brand px-2.5 py-1.5 font-semibold text-white disabled:opacity-50"><Copy className="size-3" />{copiedWebhook ? 'Đã chép' : 'Chép URL'}</button>
-                  </div>
-                  <div className="flex items-center gap-1.5">
-                    <input readOnly aria-label="Nội dung Body cho MacroDroid" value={macroDroidBody} className="min-w-0 flex-1 rounded-lg border border-line bg-surface px-2.5 py-1.5 font-mono text-[11px] text-ink" />
-                    <button type="button" onClick={() => { void navigator.clipboard?.writeText(macroDroidBody); setCopiedBody(true); window.setTimeout(() => setCopiedBody(false), 2000) }} className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-line bg-surface px-2.5 py-1.5 font-semibold text-ink hover:bg-tint"><Copy className="size-3" />{copiedBody ? 'Đã chép' : 'Chép Body'}</button>
-                  </div>
-                  <p className="rounded-lg bg-surface px-2.5 py-1.5 text-[11px] text-subtle">
-                    {lastWebhookInfo
-                      ? <>✅ Đã nhận tín hiệu lúc {new Date(lastWebhookInfo.receivedAt).toLocaleTimeString('vi-VN')}: <code className="text-ink">{lastWebhookInfo.rawPreview || '(trống)'}</code></>
-                      : <>⚠️ Máy chủ chưa nhận được gói tin nào từ điện thoại. Hãy kiểm tra lại URL &amp; Quyền truy cập thông báo đặc biệt trên Android.</>}
-                  </p>
-                  <button type="button" disabled={simulating || subtotal <= 0} onClick={() => void simulateIncomingTransfer()} className="w-full rounded-lg border border-brand bg-surface py-1.5 font-semibold text-accent-ink hover:bg-tint disabled:opacity-50">{simulating ? 'Đang giả lập...' : `Giả lập tiền về ${money(subtotal)} (${transferCode}) để test ngay`}</button>
-                </div>
-              )}
-            </div>
-          )}
           {method === 'cash' ? (
             <div>
               <label htmlFor="cash" className="mb-2 block text-sm font-semibold">Tiền khách đưa</label>
@@ -679,7 +584,10 @@ function PaymentModal({ autoPrint, receiptSettings, onSaveSettings, disabled, bu
             <div className="flex flex-col items-center">
               {qrUrl ? (
                 <>
-                  <img src={qrUrl} onClick={() => setQrExpanded(true)} alt={`Mã QR VietQR ${effectiveBank} ${effectiveAccount}`} className="size-52 cursor-zoom-in rounded-xl border border-line object-contain" />
+                  <button type="button" onClick={() => { primePaymentAudio(); setQrExpanded(true) }} className="mb-3 w-full rounded-xl border border-line bg-success-soft py-2.5 text-sm font-bold text-price transition hover:opacity-90">
+                    Hiện mã QR phóng to
+                  </button>
+                  <img src={qrUrl} onClick={() => { primePaymentAudio(); setQrExpanded(true) }} alt={`Mã QR VietQR ${effectiveBank} ${effectiveAccount}`} className="size-52 cursor-zoom-in rounded-xl border border-line bg-white object-contain" />
                   <p className="mt-3 text-sm font-semibold">Quét mã để thanh toán (chạm để phóng to)</p>
                   <p className="mt-1 text-xs text-subtle">{bankSummary}</p>
                   <div className="mt-2 inline-flex items-center gap-2 rounded-full bg-inset px-3 py-1 text-xs">
@@ -690,7 +598,9 @@ function PaymentModal({ autoPrint, receiptSettings, onSaveSettings, disabled, bu
               ) : (
                 <div className="w-full rounded-xl border border-dashed border-line p-6 text-center text-sm text-subtle">
                   <p className="font-semibold text-ink">Chưa có số tài khoản nhận chuyển khoản</p>
-                  <p className="mt-1 text-xs">Bấm “Cấu hình TK” ở trên để nhập số tài khoản Vietcombank (VCB).</p>
+                  <button type="button" onClick={onOpenSettings} className="mt-2 rounded-lg bg-brand px-3.5 py-1.5 text-xs font-bold text-white">
+                    Mở Cài đặt tài khoản
+                  </button>
                 </div>
               )}
             </div>

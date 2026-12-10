@@ -27,6 +27,8 @@ export default function InvoicesView({ onAdjusted, settings, orders, loading, or
   const [message, setMessage] = useState('')
   const [date, setDate] = useState('')
   const [query, setQuery] = useState('')
+  const [methodFilter, setMethodFilter] = useState<'' | 'Tiền mặt' | 'Chuyển khoản'>('')
+  const [statusFilter, setStatusFilter] = useState<'' | 'paid' | 'refunded' | 'voided'>('')
   const [selected, setSelected] = useState<ReceiptOrder | null>(null)
 
   async function print(order: ReceiptOrder, template: ReceiptSettings) {
@@ -85,6 +87,17 @@ export default function InvoicesView({ onAdjusted, settings, orders, loading, or
     }
   }
 
+  const parsedDate = parseVietnamDate(date)
+  const visibleOrders =
+    parsedDate === null
+      ? []
+      : filterOrders(orders, parsedDate, query).filter(
+          (order) =>
+            (!methodFilter || order.payment_method === methodFilter) &&
+            (!statusFilter || (order.status ?? 'paid') === statusFilter),
+        )
+  const visibleTotal = visibleOrders.reduce((sum, order) => sum + (order.status === 'voided' ? 0 : Number(order.total || 0)), 0)
+
   return (
     <section className="min-w-0 space-y-4">
       <div>
@@ -128,6 +141,63 @@ export default function InvoicesView({ onAdjusted, settings, orders, loading, or
           />
         </label>
       </div>
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap gap-1 rounded-lg bg-inset p-1">
+            {(
+              [
+                ['', 'Tất cả PTTT'],
+                ['Tiền mặt', 'Tiền mặt'],
+                ['Chuyển khoản', 'Chuyển khoản'],
+              ] as const
+            ).map(([value, label]) => (
+              <button
+                key={label}
+                type="button"
+                onClick={() => {
+                  setMethodFilter(value)
+                  setSelected(null)
+                }}
+                className={`rounded-md px-2.5 py-1 font-semibold transition ${
+                  methodFilter === value ? 'bg-surface text-accent-ink shadow-sm' : 'text-subtle hover:text-ink'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          <div className="flex flex-wrap gap-1 rounded-lg bg-inset p-1">
+            {(
+              [
+                ['', 'Mọi trạng thái'],
+                ['paid', 'Đã thanh toán'],
+                ['refunded', 'Đã hoàn'],
+                ['voided', 'Đã hủy'],
+              ] as const
+            ).map(([value, label]) => (
+              <button
+                key={label}
+                type="button"
+                onClick={() => {
+                  setStatusFilter(value)
+                  setSelected(null)
+                }}
+                className={`rounded-md px-2.5 py-1 font-semibold transition ${
+                  statusFilter === value ? 'bg-surface text-accent-ink shadow-sm' : 'text-subtle hover:text-ink'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+        {parsedDate !== null && visibleOrders.length > 0 && (
+          <p className="text-subtle">
+            <b className="text-ink">{visibleOrders.length}</b> hóa đơn · Tổng thu:{' '}
+            <b className="text-price">{Math.round(visibleTotal).toLocaleString('vi-VN')}đ</b>
+          </p>
+        )}
+      </div>
       {ordersError && (
         <div role="alert" className="flex flex-wrap items-center gap-2 text-sm text-danger-ink">
           <span>Chưa tải được hóa đơn từ máy chủ. Hãy kiểm tra kết nối rồi tải lại.</span>
@@ -145,14 +215,14 @@ export default function InvoicesView({ onAdjusted, settings, orders, loading, or
       <p id="invoice-date-help" className="text-xs text-subtle">
         Nhập ngày theo định dạng dd/MM/yyyy, ví dụ 01/11/2026. Để trống để xem tất cả.
       </p>
-      {parseVietnamDate(date) === null ? (
+      {parsedDate === null ? (
         <p role="alert" className="text-sm text-danger-ink">
           Ngày không hợp lệ. Hãy nhập dd/MM/yyyy.
         </p>
       ) : (
         <>
-          <InvoiceHistoryList orders={filterOrders(orders, parseVietnamDate(date) ?? '', query)} onSelect={setSelected} />
-          {!filterOrders(orders, parseVietnamDate(date) ?? '', query).length && (
+          <InvoiceHistoryList orders={visibleOrders} onSelect={setSelected} />
+          {!visibleOrders.length && (
             <p className="text-sm text-subtle">
               {ordersError ? 'Không tải được hóa đơn từ máy chủ.' : loading ? 'Đang tải hóa đơn...' : 'Không có hóa đơn phù hợp.'}
             </p>

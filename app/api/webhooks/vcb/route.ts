@@ -105,8 +105,33 @@ export async function GET(request: NextRequest) {
     const origin = resolveWebhookOrigin(request)
     const secret = getBankWebhookSecret()
     const webhookUrl = `${origin}/api/webhooks/vcb?key=${encodeURIComponent(secret)}`
+    let resolvedLastWebhook = lastWebhookDebug
+    if (!resolvedLastWebhook) {
+      const url = process.env.NEXT_PUBLIC_SUPABASE_URL
+      const key = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ?? process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY
+      if (url && key) {
+        try {
+          const supabase = createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false } })
+          const { data } = await (supabase as any)
+            .from('pos_payment_signals')
+            .select('transfer_code, amount, raw_text, received_at')
+            .order('received_at', { ascending: false })
+            .limit(1)
+            .maybeSingle()
+          if (data) {
+            resolvedLastWebhook = {
+              receivedAt: String(data.received_at),
+              rawPreview: String(data.raw_text || '').replace(/\s+/g, ' ').trim().slice(0, 140),
+              matched: true,
+              amount: Number(data.amount) || null,
+              codes: data.transfer_code ? [String(data.transfer_code)] : [],
+            }
+          }
+        } catch {}
+      }
+    }
     return NextResponse.json(
-      { ok: true, webhookUrl, secret, newCode: createPaymentTransferCode(), lastWebhook: lastWebhookDebug },
+      { ok: true, webhookUrl, secret, newCode: createPaymentTransferCode(), lastWebhook: resolvedLastWebhook },
       { headers: NO_STORE },
     )
   }

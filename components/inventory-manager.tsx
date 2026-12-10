@@ -19,7 +19,7 @@ import {productImageSource} from '@/lib/product-images'
 import StockImportHistory from './stock-import-history'
 import { useStockImports, type StockImport } from '@/lib/hooks/use-stock-imports'
 
-type Props = { products: Product[]; onChange: (products: Product[]) => void; categories: string[]; onCreateCategory: (name: string) => Promise<string>; onReceived: () => void; onDeleteCategory: (name: string) => Promise<void>; requestedTab?: { tab: 'stock' | 'receiving' | 'audit'; seq: number } | null }
+type Props = { products: Product[]; onChange: (products: Product[]) => void; categories: string[]; onCreateCategory: (name: string) => Promise<string>; onReceived: () => void; onDeleteCategory: (name: string) => Promise<void>; requestedTab?: { tab: 'stock' | 'receiving' | 'audit'; seq: number; productId?: string } | null }
 const money = (value: number) => `${value.toLocaleString('vi-VN', { maximumFractionDigits: 2 })}đ`
 const inputClass = 'min-w-0 w-full rounded-lg border border-line bg-transparent px-3 py-2 text-sm'
 const panelClass = 'min-w-0 rounded-2xl border border-line bg-surface p-4 shadow-sm '
@@ -31,7 +31,7 @@ export default function InventoryManager({ products, onChange, categories, onCre
   const history = useStockImports()
   const checks = useStockChecks()
   const [tab, setTab] = useState<'stock' | 'receiving' | 'audit'>(requestedTab?.tab ?? 'stock')
-  useEffect(() => { if (requestedTab) { setTab(requestedTab.tab); setFailure(''); setMessage('') } }, [requestedTab])
+  useEffect(() => { if (requestedTab) { setTab(requestedTab.tab); if (requestedTab.productId) setReceiptProduct(requestedTab.productId); setFailure(''); setMessage('') } }, [requestedTab])
   const [query, setQuery] = useState('')
   const [category, setCategory] = useState('')
   const [editing, setEditing] = useState<Product | null>(null)

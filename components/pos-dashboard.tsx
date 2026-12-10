@@ -327,7 +327,7 @@ export function PosDashboard() {
 
       <div className="mx-auto max-w-[1500px] px-5 py-5 lg:px-8">
         <nav className="mb-6 flex w-full flex-wrap gap-1 rounded-xl border border-line bg-surface p-1.5 shadow-sm">
-          {([['pos', 'POS', CreditCard], ['inventory', 'Kho hàng', Package], ['reports', 'Báo cáo', BarChart3], ['invoices', 'Hóa đơn', ReceiptText], ['activity', 'Nhật ký hoạt động', ReceiptText], ['settings', 'Cài đặt', Settings]] as const).map(([key, label, Icon]) => <button key={key} onClick={() => setActiveTab(key)} className={`flex items-center gap-2 rounded-lg px-3 py-2.5 text-sm font-semibold transition ${activeTab === key ? 'bg-brand text-white hover:bg-brand-hover shadow-sm' : 'text-subtle hover:bg-inset '}`}><Icon />{label}</button>)}
+          {([['pos', 'Bán hàng', CreditCard], ['inventory', 'Kho hàng', Package], ['reports', 'Báo cáo', BarChart3], ['invoices', 'Hóa đơn', ReceiptText], ['activity', 'Nhật ký hoạt động', ReceiptText], ['settings', 'Cài đặt', Settings]] as const).map(([key, label, Icon]) => <button key={key} onClick={() => setActiveTab(key)} className={`flex items-center gap-2 rounded-lg px-3 py-2.5 text-sm font-semibold transition ${activeTab === key ? 'bg-brand text-white hover:bg-brand-hover shadow-sm' : 'text-subtle hover:bg-inset '}`}><Icon />{label}</button>)}
           <SessionLock disabled={paying}/>
         </nav>
 
